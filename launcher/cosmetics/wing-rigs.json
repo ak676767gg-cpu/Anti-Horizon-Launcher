@@ -1,0 +1,134 @@
+[
+  {
+    "id": "angel",
+    "name": "Angel Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "aurora",
+    "name": "Aurora Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "autumn",
+    "name": "Autumn Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "drake",
+    "name": "Drake Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "frost",
+    "name": "Frost Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "gold",
+    "name": "Gold Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "horizon",
+    "name": "Event Horizon Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "nebula",
+    "name": "Nebula Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "phoenix",
+    "name": "Phoenix Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "void",
+    "name": "Void Wings",
+    "set": "anti-horizon",
+    "rig": true
+  },
+  {
+    "id": "amethyst",
+    "name": "Amethyst Wings",
+    "set": "end",
+    "rig": true
+  },
+  {
+    "id": "dragon",
+    "name": "Dragon Wings",
+    "set": "end",
+    "rig": true
+  },
+  {
+    "id": "endstone",
+    "name": "End Stone Wings",
+    "set": "end",
+    "rig": true
+  },
+  {
+    "id": "pearl",
+    "name": "Pearl Wings",
+    "set": "end",
+    "rig": true
+  },
+  {
+    "id": "purpur",
+    "name": "Purpur Wings",
+    "set": "end",
+    "rig": true
+  },
+  {
+    "id": "shulker",
+    "name": "Shulker Wings",
+    "set": "end",
+    "rig": true
+  },
+  {
+    "id": "blub",
+    "name": "Blub Wings",
+    "set": "sift",
+    "rig": true
+  },
+  {
+    "id": "carapace",
+    "name": "Carapace Wings",
+    "set": "sift",
+    "rig": true
+  },
+  {
+    "id": "ichor",
+    "name": "Ichor Wings",
+    "set": "sift",
+    "rig": true
+  },
+  {
+    "id": "sift-blossom",
+    "name": "Sift Blossom Wings",
+    "set": "sift",
+    "rig": true
+  },
+  {
+    "id": "sift-gate",
+    "name": "Sift Gate Wings",
+    "set": "sift",
+    "rig": true
+  },
+  {
+    "id": "singers-meadow",
+    "name": "Singer's Meadow Wings",
+    "set": "sift",
+    "rig": true
+  }
+]

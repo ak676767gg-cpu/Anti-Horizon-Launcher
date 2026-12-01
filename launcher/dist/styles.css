@@ -627,6 +627,13 @@ dialog.inst-dialog{width:min(1040px,calc(100vw - 48px));height:min(760px,calc(10
 .cos-hint{position:absolute;bottom:10px;left:0;right:0;color:var(--mute);font-size:11px;text-align:center;pointer-events:none}
 .cos-wearing{margin:-6px 0 0;color:var(--mute);font-size:12.5px;text-align:center}
 .cos-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+.cos-set{grid-column:1/-1;display:flex;align-items:baseline;gap:8px;margin-top:8px;padding-bottom:6px;border-bottom:1px solid rgba(231,236,229,.1)}
+.cos-set strong{color:var(--bone);font-size:11.5px;font-weight:600;letter-spacing:.18em;text-transform:uppercase}
+.cos-set small{color:var(--mute);font-size:11.5px}
+.cos-fly{position:absolute;top:10px;right:10px;min-height:28px;padding:0 12px;border:1px solid rgba(231,236,229,.18);border-radius:999px;background:rgba(7,14,21,.6);color:var(--soft);font-size:12px;cursor:pointer}
+.cos-fly:hover{color:var(--bone);border-color:rgba(231,236,229,.4)}
+.cos-fly[aria-pressed="true"]{border-color:var(--gold);color:var(--gold)}
+.cos-fly[hidden]{display:none}
 .cos-pick{display:grid;justify-items:center;align-content:start;gap:6px;width:100%;height:100%;padding:14px 10px 12px;border:1px solid rgba(231,236,229,.1);border-radius:14px;background:rgba(7,14,21,.5);color:var(--soft);text-align:center;transition:border-color .2s,background .2s,transform .3s var(--out)}
 .cos-pick:hover{border-color:rgba(216,188,141,.45);background:rgba(231,236,229,.05);transform:translateY(-2px)}
 .cos-card.is-picked .cos-pick{border-color:var(--gold);box-shadow:inset 0 0 0 1px rgba(216,188,141,.35)}
@@ -646,3 +653,5 @@ dialog.inst-dialog{width:min(1040px,calc(100vw - 48px));height:min(760px,calc(10
 .live-tag{position:absolute;top:7px;right:7px;display:inline-flex;align-items:center;gap:5px;padding:1px 8px 1px 7px;border-radius:999px;background:rgba(7,14,21,.78);color:var(--gold);font-size:10px;font-weight:600;letter-spacing:.08em;line-height:17px;text-transform:uppercase}
 .live-tag::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--coral);box-shadow:0 0 6px var(--coral)}
 .cos-pic{position:relative}
+.cos-lock{position:absolute;top:7px;left:7px;padding:1px 8px;border-radius:999px;background:rgba(216,188,141,.16);border:1px solid rgba(216,188,141,.4);color:var(--gold);font-size:10.5px;font-weight:600;line-height:17px}
+.cos-note a{color:var(--gold)}

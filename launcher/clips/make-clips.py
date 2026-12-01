@@ -49,6 +49,45 @@ CLIPS = [
 ]
 CAPE_W, CAPE_H, CAPE_FPS = 240, 384, 24
 
+# Capes (not backgrounds) from his own Minecraft recordings with Solas shaders: 20-second seamless loops (the last
+# FADE seconds fade into the start), from where each loop starts (s).
+RECORDINGS = os.path.join(os.path.expanduser("~"), "Videos")
+RECORDED = [
+    ("aurora", "Aurora", "2026-11-26 19-25-06 smooth 4K 60fps.mp4", 24.0),
+    ("storm", "Storm Clouds", "2026-11-26 18-50-09 smooth 4K 60fps.mp4", 24.0),
+    ("night-sky", "Night Sky", "2026-11-26 17-51-26 smooth 60fps.mp4", 26.0),
+]
+LOOP, FADE = 20.0, 1.5
+
+
+def seamless(start, filters):
+    """A filter graph: LOOP seconds from `start`, its last FADE seconds fading into its first, then `filters`."""
+    return (
+        f"[0:v]trim=start={start}:duration={LOOP + FADE},setpts=PTS-STARTPTS,fps=30,split[a][b];"
+        f"[a]trim=start={FADE}:duration={LOOP},setpts=PTS-STARTPTS[body];"
+        f"[b]trim=start=0:duration={FADE},setpts=PTS-STARTPTS[head];"
+        f"[body][head]xfade=transition=fade:duration={FADE}:offset={LOOP - FADE},{filters}[out]"
+    )
+
+
+def write_ahv(video, path):
+    """The cape's frames from a tall video, as the client's AHV1 file. Returns the first frame and the frame count."""
+    with tempfile.TemporaryDirectory() as tmp:
+        run(["-i", video, "-vf", f"scale={CAPE_W}:{CAPE_H}:flags=lanczos,fps={CAPE_FPS}", "-q:v", "3", os.path.join(tmp, "f%04d.jpg")])
+        frames = [open(q, "rb").read() for q in sorted(glob.glob(os.path.join(tmp, "f*.jpg")))]
+    with open(path, "wb") as f:
+        f.write(b"AHV1" + struct.pack(">iiii", len(frames), CAPE_FPS, CAPE_W, CAPE_H))
+        f.write(b"".join(struct.pack(">i", len(fr)) for fr in frames))
+        f.write(b"".join(frames))
+    return Image.open(io.BytesIO(frames[0])).convert("RGB"), len(frames)
+
+
+def save_face(face, cid):
+    for base in (os.path.join(CLIENT, "src", "main", "resources", "assets", "antihorizon", "textures", "cosmetics", "cape"),
+                 os.path.join(ROOT, "dist", "cosmetics", "cape")):
+        os.makedirs(base, exist_ok=True)
+        face.save(os.path.join(base, f"clip-{cid}-face.png"), optimize=True)
+
 
 def ffmpeg():
     if os.environ.get("FFMPEG"):
@@ -138,6 +177,20 @@ def main():
             # The launcher's preview plays the background clip on the cape: the same tall part of it.
             "video": cid, "crop": [round(x / w, 4), 0, round((x + cw) / w, 4), 1]}})
         print(f"  {cid}: {os.path.getsize(mp4) / 1048576:.1f} MB background, cape {len(frames)} frames {os.path.getsize(ahv) / 1048576:.1f} MB, centre {x / w + cw / w / 2:.2f}")
+
+    for cid, name, file, start in RECORDED:
+        # A tall video of the loop (the launcher's preview plays it), and the same as frames for the client.
+        mp4 = os.path.join(OUT, f"{cid}.mp4")
+        run(["-i", os.path.join(RECORDINGS, file), "-filter_complex", seamless(start, "crop=ih*10/16:ih,scale=480:768:flags=lanczos,format=yuv420p"),
+             "-map", "[out]", "-an", "-c:v", "libx264", "-preset", "slow", "-crf", "21", "-movflags", "+faststart", mp4])
+        launcher.append({"id": cid, "name": name, "file": f"{cid}.mp4", "size": os.path.getsize(mp4), "sha256": sha(mp4)})
+        path = os.path.join(OUT, f"cape-{cid}.ahv")
+        face, count = write_ahv(mp4, path)
+        save_face(face, cid)
+        capes.append({"id": f"clip-{cid}", "name": name, "clip": {
+            "file": f"cape-{cid}.ahv", "size": os.path.getsize(path), "sha256": sha(path), "frames": count, "fps": CAPE_FPS,
+            "video": cid, "crop": [0, 0, 1, 1]}})
+        print(f"  {cid} (recording): cape {count} frames {os.path.getsize(path) / 1048576:.1f} MB, preview {os.path.getsize(mp4) / 1048576:.1f} MB")
 
     open(os.path.join(ROOT, "dist", "clips.json"), "w", encoding="utf-8", newline="\n").write(json.dumps(launcher, indent=2) + "\n")
     open(os.path.join(ROOT, "cosmetics", "clip-capes.json"), "w", encoding="utf-8", newline="\n").write(json.dumps(capes, indent=2) + "\n")

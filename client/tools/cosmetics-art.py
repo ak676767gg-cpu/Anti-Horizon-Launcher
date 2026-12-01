@@ -4,8 +4,9 @@ Draws the Anti-Horizon cosmetics' textures and writes them where the client and 
   capes    the launcher's black holes, cropped tall around the hole: a sharp face (320x512, and 160x256 for far away)
            that the client turns around the hole, plus Minecraft's cape layout (64x32 at 8x) for the inside, the
            edges and elytra; where each hole is goes in the catalog
-  wings    layered feathers, drawn for the right wing (the left one mirrors it)
-  head     the halo's gold, the accretion ring and the crown
+  wings    layered feathers, drawn for the right wing (the left one mirrors it); the newer ones also have a glow
+           layer (cosmetics_extra.py)
+  head     the halo, the accretion ring, and the newer pieces with their shapes (cosmetics_extra.py)
 
     python tools/cosmetics-art.py
 
@@ -19,6 +20,8 @@ import random
 
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
+import cosmetics_extra as extra
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(os.path.dirname(ROOT), "anti-horizon")
 ART = os.path.join(LAUNCHER, "dist", "img")
@@ -27,6 +30,8 @@ OUT_LAUNCHER = os.path.join(LAUNCHER, "dist", "cosmetics")
 CATALOG = os.path.join(LAUNCHER, "cosmetics", "catalog.json")
 # Live capes made from the recordings by the launcher's clips/make-clips.py: their stills are already in place.
 CLIP_CAPES = os.path.join(LAUNCHER, "cosmetics", "clip-capes.json")
+# Wings made in Blockbench and brought in by wings-import.py: their own textures and rigs, not drawn here.
+WING_RIGS = os.path.join(LAUNCHER, "cosmetics", "wing-rigs.json")
 
 GOLD = (216, 188, 141)
 GOLD_DEEP = (138, 106, 58)
@@ -42,8 +47,15 @@ CAPES = [
     ("crimson", "Crimson", "crimson", (0.54, 0.50), 0.85, 0, 0.85, 1),
     ("violet", "Violet", "violet", (0.52, 0.50), 0.85, 0, 0.80, 1),
 ]
-WINGS = [("angel", "Angel Wings"), ("gold", "Gold Wings"), ("void", "Void Wings")]
-HEAD = [("halo", "Halo"), ("accretion", "Accretion Ring")]
+WINGS = [("angel", "Angel Wings"), ("gold", "Gold Wings"), ("void", "Void Wings"),
+         ("phoenix", "Phoenix Wings"), ("nebula", "Nebula Wings"), ("horizon", "Event Horizon Wings"),
+         ("aurora", "Aurora Wings"), ("frost", "Frost Wings"), ("drake", "Drake Wings")]
+# Wings with a glow layer (<id>-glow.png, drawn on top as light).
+GLOWING = {"phoenix", "nebula", "horizon", "aurora", "frost", "drake"}
+# id, name, kind (how the client and the launcher draw it: see cosmetics_extra.py)
+HEAD = [("halo", "Halo", "halo"), ("accretion", "Accretion Ring", "accretion"), ("orbit", "Orbit", "orbit"),
+        ("starlight", "Starlight Circlet", "stars"), ("singularity", "Singularity", "singularity"),
+        ("horns", "Void Horns", "model"), ("ears", "Fox Ears", "model"), ("wizard", "Star Wizard Hat", "model")]
 FACE = (320, 512)        # the outside of the cape, sharp up close
 FACE_FAR = (160, 256)    # the same for capes further than six blocks away (less shimmer)
 
@@ -254,7 +266,7 @@ def halo():
     return img
 
 
-def accretion():
+def accretion(inner=0.62, hot=(255, 248, 230), warm=GOLD, deep=GOLD_DEEP):
     """A disk seen from above: white-hot at the inside, gold, then fading out, in streaks around the centre."""
     N = 512
     img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
@@ -265,12 +277,12 @@ def accretion():
         for x in range(N):
             dx, dy = (x - N / 2) / (N / 2), (y - N / 2) / (N / 2)
             r = math.hypot(dx, dy)
-            if r < 0.62 or r > 1:
+            if r < inner or r > 1:
                 continue
-            t = (r - 0.62) / 0.38
+            t = (r - inner) / (1 - inner)
             a = math.atan2(dy, dx)
             s = streak[int((a + math.pi) / (2 * math.pi) * 719 + r * 140) % 720]
-            c = mix((255, 248, 230), GOLD, min(1, t * 1.6)) if t < 0.6 else mix(GOLD, GOLD_DEEP, (t - 0.6) / 0.4)
+            c = mix(hot, warm, min(1, t * 1.6)) if t < 0.6 else mix(warm, deep, (t - 0.6) / 0.4)
             alpha = (1 - t) ** 1.4 * (0.65 + 0.35 * s)
             if t < 0.05:
                 alpha *= t / 0.05
@@ -313,20 +325,45 @@ def main():
     flows = {}
     for cid, _, bg, centre, frac, tilt, ratio, spin in CAPES:
         flows[cid] = cape(cid, bg, centre, frac, tilt, ratio, spin)
+    rigs = json.load(open(WING_RIGS, encoding="utf-8")) if os.path.exists(WING_RIGS) else []
+    rigged = {r["id"] for r in rigs}
     for wid, _ in WINGS:
-        w = wing(wid)
-        save(w, "wings", wid)
+        if wid in rigged:
+            # A rig has its own texture; the old glow layer goes.
+            for base in (OUT_CLIENT, OUT_LAUNCHER):
+                old = os.path.join(base, "wings", wid + "-glow.png")
+                if os.path.exists(old):
+                    os.remove(old)
+            continue
+        if wid in GLOWING:
+            atlas, glow = extra.fancy_wing(wid, WING_PIECES)
+            save(atlas, "wings", wid)
+            save(glow, "wings", wid + "-glow")
+        else:
+            save(wing(wid), "wings", wid)
     save(halo(), "head", "halo")
     acc = accretion()
     save(acc, "head", "accretion")
+    save(extra.orbit_texture(), "head", "orbit")
+    save(extra.star_sprite(), "head", "starlight")
+    core, ring, disk = extra.singularity_textures(accretion)
+    save(core, "head", "singularity-core")
+    save(ring, "head", "singularity-ring")
+    save(disk, "head", "singularity")
+    models = {}
+    for hid, make in (("horns", extra.horns), ("ears", extra.ears), ("wizard", extra.wizard)):
+        tex, boxes = make()
+        save(tex, "head", hid)
+        models[hid] = boxes
     clips = json.load(open(CLIP_CAPES, encoding="utf-8")) if os.path.exists(CLIP_CAPES) else []
     for c in clips:
         clip_cape(c["id"])
     catalog = {
         "version": 1,
         "cape": [{"id": c[0], "name": c[1], "flow": flows[c[0]]} for c in CAPES] + clips,
-        "wings": [{"id": w[0], "name": w[1]} for w in WINGS],
-        "head": [{"id": h[0], "name": h[1]} for h in HEAD],
+        "wings": [{"id": w[0], "name": w[1], **({"glow": True} if w[0] in GLOWING else {})} for w in WINGS if w[0] not in rigged]
+                 + [{"id": r["id"], "name": r["name"], "set": r["set"], "rig": True} for r in rigs],
+        "head": [{"id": h[0], "name": h[1], "kind": h[2], **({"boxes": models[h[0]]} if h[0] in models else {})} for h in HEAD],
     }
     os.makedirs(os.path.dirname(CATALOG), exist_ok=True)
     text = json.dumps(catalog, indent=2) + "\n"

@@ -21,6 +21,10 @@
   <link rel="preload" as="font" type="font/woff2" href="/fonts/jost-variable.woff2" crossorigin>
   <link rel="preload" as="image" fetchpriority="high" href="/img/launcher-hero.jpg">
   <link rel="stylesheet" href="/home.css">
+  <link rel="stylesheet" href="/menu.css">
+  <link rel="stylesheet" href="/agents.css">
+  <script src="/menu.js"></script>
+  <script src="/agents.js"></script>
   <style>
     .hero .kicker{color:var(--gold);font-size:clamp(.8rem,1.1vw,.95rem);letter-spacing:.42em;margin-right:-.42em;text-transform:uppercase;text-shadow:0 1px 14px rgba(0,0,0,.8)}
     .hero .mark{font-size:clamp(2.2rem,8vw,7rem)}
@@ -58,9 +62,9 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header class="nav" id="nav">
-    <a class="brand" href="/"><img src="/logo.svg" width="24" height="24" alt=""><span>ANTI-HORIZON</span></a>
-    <nav aria-label="Site"><a href="#look">A look inside</a><a href="#download">Download</a><a href="#trust">Trust</a><a href="#questions">Questions</a><a href="https://github.com/ak676767gg-cpu/Anti-Horizon-Launcher">Source code</a></nav>
-    <a class="btn btn-mint btn-sm" data-dl href="/launcher/Anti-Horizon-Launcher-Setup.exe" download>Download<span class="long">&nbsp;the launcher</span></a>
+    <a class="brand" href="/" data-build="Logo"><img src="/logo.svg" width="24" height="24" alt=""><span>ANTI-HORIZON</span></a>
+    <nav aria-label="Site" data-build="Menu"><a href="#look">A look inside</a><a href="#download">Download</a><a href="#trust">Trust</a><a href="#questions">Questions</a><a href="/store/">Cosmetics</a><a href="https://github.com/ak676767gg-cpu/Anti-Horizon-Launcher">Source code</a></nav>
+    <div data-account-menu data-build="Account"></div>
   </header>
   <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="title">
@@ -68,14 +72,14 @@
         <img class="shot" src="/img/launcher-hero.jpg" width="1920" height="1080" fetchpriority="high" alt="A black hole with a golden disk">
       </div>
       <div class="hero-in">
-        <h1 id="title"><span class="kicker">Anti-Horizon</span><span class="mark">Launcher</span><span class="line">Minecraft: Java Edition, launched fast. Every version, every mod loader and mods in one click, in gold and space.</span></h1>
-        <div class="cta">
+        <h1 id="title"><span class="kicker" data-build="Kicker" data-type="text">Anti-Horizon</span><span class="mark" data-build="Title" data-type="text">Launcher</span><span class="line" data-build="Tagline" data-type="text">Minecraft: Java Edition, launched fast. Every version, every mod loader and mods in one click, in gold and space.</span></h1>
+        <div class="cta" data-build="Buttons">
           <a class="btn btn-mint btn-lg" data-dl data-name href="/launcher/Anti-Horizon-Launcher-Setup.exe" download>Download for Windows</a>
           <a class="btn btn-line btn-lg" href="#look">A look inside</a>
         </div>
-        <p class="warn" id="warn">New apps get a warning from Windows. If it says it protected your PC, choose <b>More info</b>, then <b>Run anyway</b>. <a href="#download">Mac and Linux</a></p>
+        <p class="warn" id="warn" data-build="Note" data-type="text">New apps get a warning from Windows. If it says it protected your PC, choose <b>More info</b>, then <b>Run anyway</b>. <a href="#download">Mac and Linux</a></p>
       </div>
-      <p class="hero-foot">Free <i></i> Windows, Mac &amp; Linux <i></i> Version {{VERSION}}</p>
+      <p class="hero-foot" data-build="Version" data-type="text">Free <i></i> Windows, Mac &amp; Linux <i></i> Version {{VERSION}}</p>
     </section>
 
     <section class="stills" id="look" aria-labelledby="look-title">
@@ -141,7 +145,7 @@
         <details><summary>Will it change my .minecraft folder?</summary><p>No. The launcher keeps its instances, worlds and mods in a folder of its own, so your normal Minecraft setup stays exactly as it is.</p></details>
         <details><summary>Which versions and mod loaders does it support?</summary><p>Every Minecraft: Java Edition version, from the newest release back to the first alphas, with Fabric, Quilt, Forge and NeoForge.</p></details>
         <details><summary>What's the Anti-Horizon client?</summary><p>A small Fabric mod that comes with the launcher: a Right Shift menu, twelve HUD pieces (FPS, CPS, combo, reach, armour and more), quick switches for your mods, and an aurora behind the title screen. It goes into Fabric instances on 1.21.11 and 26.1 to 26.3, and you can turn that off in Settings.</p></details>
-        <details><summary>What are cosmetics?</summary><p>Capes made from our black holes, gold or void wings, a halo, an accretion ring or a crown. Pick them in the launcher's Cosmetics tab and everyone who plays with the Anti-Horizon client sees them on you, on any server. They're free, and they only change how you look.</p></details>
+        <details><summary>What are cosmetics?</summary><p>Live black-hole capes, wings and hats. Pick them in the launcher's Cosmetics tab and everyone who plays with the Anti-Horizon client sees them on you, on any server. Capes are free, and so are some wings and hats; the rest are in the <a href="/store/">cosmetics store</a>, where you can try everything on in 3D first. They only change how you look.</p></details>
         <details><summary>Can I get mods from CurseForge?</summary><p>Not yet. Mods, resource packs, shaders and modpacks come from Modrinth, which has most of the same mods. CurseForge is coming in an update.</p></details>
         <details><summary>Does it work on Mac or Linux?</summary><p>Yes. There's a Mac version for Apple silicon and Intel Macs (macOS 10.15 or newer), and a Linux version as an AppImage, a .deb and an .rpm. They do everything the Windows version does, and update themselves the same way. <a href="#download">Download them here</a>.</p></details>
         <details><summary>Why does my Mac say it can't check the app?</summary><p>Apple checks apps from developers who pay for its programme; this one is free and made by one person. Open it once, then go to <b>System Settings</b>, <b>Privacy &amp; Security</b> and choose <b>Open Anyway</b>. You only do this once: updates open straight away.</p></details>
@@ -157,7 +161,7 @@
   </main>
   <footer class="foot">
     <a class="brand" href="/"><img src="/logo.svg" width="22" height="22" alt=""><span>ANTI-HORIZON</span></a>
-    <nav aria-label="Pages"><a href="/">Home</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="/contact/">Contact</a><a href="https://github.com/ak676767gg-cpu/Anti-Horizon-Launcher">Source code</a></nav>
+    <nav aria-label="Pages"><a href="/">Home</a><a href="/store/">Store</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="/contact/">Contact</a><a href="https://github.com/ak676767gg-cpu/Anti-Horizon-Launcher">Source code</a></nav>
     <p>A launcher by AK, an independent developer in Australia. © 2026.</p>
     <p class="legal">Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
   </footer>

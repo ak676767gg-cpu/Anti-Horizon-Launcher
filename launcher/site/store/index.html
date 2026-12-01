@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cosmetics store · Anti-Horizon</title>
+  <meta name="description" content="Wings, hats and live black-hole capes for the Anti-Horizon client. Try them on in 3D, on your own skin. Capes are free; everyone who plays with the client sees them on you.">
+  <link rel="canonical" href="https://anti-horizon.com/store/">
+  <meta name="theme-color" content="#070e15">
+  <link rel="icon" href="/favicon.ico" sizes="48x48">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Anti-Horizon">
+  <meta property="og:title" content="Anti-Horizon cosmetics: wings, hats and live capes">
+  <meta property="og:description" content="Try them on in 3D, on your own skin. Capes are free.">
+  <meta property="og:url" content="https://anti-horizon.com/store/">
+  <meta property="og:image" content="https://anti-horizon.com/img/launcher-preview.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" as="font" type="font/woff2" href="/fonts/jost-variable.woff2" crossorigin>
+  <link rel="stylesheet" href="/home.css">
+  <link rel="stylesheet" href="/store/store.css">
+  <link rel="stylesheet" href="/menu.css">
+</head>
+<body class="store">
+  <a class="skip" href="#shop">Skip to the store</a>
+  <header class="nav solid">
+    <a class="brand" href="/"><img src="/logo.svg" width="24" height="24" alt=""><span>ANTI-HORIZON</span></a>
+    <nav aria-label="Store"><a href="#shop" data-tab="wings">Wings</a><a href="#shop" data-tab="head">Hats</a><a href="#shop" data-tab="cape">Capes</a><a href="#goals">Goals</a><a href="#how">How it works</a></nav>
+    <div class="nav-tools"></div>
+  </header>
+
+  <main id="main">
+    <section class="s-hero">
+      <img class="shot" src="/img/launcher-end.jpg" alt="" width="1920" height="1080" fetchpriority="high">
+      <div class="wrap">
+        <div class="s-hero-in">
+          <span class="eyebrow">Anti-Horizon cosmetics</span>
+          <h1>Wear the void</h1>
+          <p class="lead">Wings, hats and live black-hole capes for the Anti-Horizon client. Everyone who plays with it sees them on you, on any server.</p>
+          <div class="cta">
+            <a class="btn btn-gold btn-lg" href="#shop" data-tab="wings">Try on wings</a>
+            <a class="btn btn-line btn-lg" href="#shop" data-tab="cape">Free capes</a>
+          </div>
+          <p class="facts"><span data-i="spark">Live capes, free</span><span data-i="globe">Seen on every server</span><span data-i="eye">Try it on in 3D first</span></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap shop" id="shop" aria-label="The store">
+      <div class="stage-col">
+        <div class="stage">
+          <canvas id="stage" aria-label="Your character wearing what's picked. Drag to turn."></canvas>
+          <div class="stage-name"><b id="stage-who">Preview</b><span id="stage-sub">Drag to turn</span></div>
+          <button class="x reset" type="button" id="stage-spin" aria-label="Turn on its own" title="Turn on its own"></button>
+          <button class="chip fly" type="button" id="stage-fly" aria-pressed="false" hidden>Fly</button>
+        </div>
+        <form class="tryon" id="tryon">
+          <label class="hp" for="tryon-name">Minecraft name</label>
+          <input type="text" id="tryon-name" maxlength="16" autocomplete="off" placeholder="Try it on your skin: your Minecraft name">
+          <button class="btn btn-line btn-sm" type="submit">Try on</button>
+        </form>
+        <p class="err" id="tryon-err" role="alert"></p>
+        <div class="outfit" id="outfit" aria-label="Wearing"></div>
+      </div>
+      <div class="catalog">
+        <div class="cat-head">
+          <div class="tabs" role="tablist" aria-label="Kinds">
+            <button type="button" role="tab" data-tab="wings" aria-selected="true">Wings</button>
+            <button type="button" role="tab" data-tab="head" aria-selected="false">Hats</button>
+            <button type="button" role="tab" data-tab="cape" aria-selected="false">Capes</button>
+          </div>
+        </div>
+        <p class="cat-note" id="cat-note"></p>
+        <div class="grid" id="grid" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="goals" id="goals" aria-labelledby="goals-title">
+      <div class="wrap">
+        <div class="sec-head">
+          <span class="eyebrow">Community goals</span>
+          <h2 id="goals-title">Unlock them for everyone</h2>
+          <p>Some cosmetics aren't sold at all: when the community reaches a goal together, they become free for every player. Any support counts toward it.</p>
+        </div>
+        <div class="goal-list" id="goal-list"></div>
+      </div>
+    </section>
+
+    <section class="how" id="how" aria-labelledby="how-title">
+      <div class="wrap">
+        <div class="sec-head">
+          <span class="eyebrow">How it works</span>
+          <h2 id="how-title">Order, pay, wear</h2>
+        </div>
+        <ol class="steps">
+          <li class="step"><h3>Pick and order</h3><p>Try things on above, add them to your cart and place your order with a free account. Tell us your Minecraft name so we know who they're for.</p></li>
+          <li class="step"><h3>Pay with us</h3><p>Your order has its own chat with the Anti-Horizon team. We message you there about how to pay, and answer any questions.</p></li>
+          <li class="step"><h3>Wear it</h3><p>Once it's paid we deliver it: it unlocks in the Cosmetics tab of the Anti-Horizon launcher, and everyone with the client sees it on you.</p></li>
+        </ol>
+        <p class="safe"><span data-i="shield"></span><span>Only ever pay the way we tell you in your order's chat on this site. We'll never ask for your Microsoft or Minecraft password, and nobody from Anti-Horizon will message you first anywhere else asking for money.</span></p>
+      </div>
+    </section>
+
+    <section class="s-faq" id="questions" aria-labelledby="faq-title">
+      <div class="wrap">
+        <div class="sec-head"><span class="eyebrow">Questions</span><h2 id="faq-title">Good to know</h2></div>
+        <div class="faq">
+          <details><summary>Who sees my cosmetics?</summary><p>Everyone who plays with the Anti-Horizon client, on any server or world. Players without it see your normal skin.</p></details>
+          <details><summary>Why are capes free?</summary><p>Mojang's rules don't allow selling capes, so every Anti-Horizon cape is free, including the live ones. Pick one in the launcher's Cosmetics tab.</p></details>
+          <details><summary>Do cosmetics change gameplay?</summary><p>No. They only change how you look. They never give anyone an advantage.</p></details>
+          <details><summary>Where do I wear what I bought?</summary><p>In the Anti-Horizon launcher: sign in with the Minecraft account on your order, open the Cosmetics tab, pick it and press Save.</p></details>
+          <details><summary>Can I get a refund?</summary><p>If something you paid for isn't delivered, or doesn't work, message us in your order's chat or the form below and we'll fix it or refund you.</p></details>
+          <details><summary>Is this an official Minecraft store?</summary><p>No. Anti-Horizon is made by an independent developer. Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="contact" id="contact" aria-labelledby="contact-title">
+      <div class="wrap cols">
+        <div class="sec-head" style="margin:0">
+          <span class="eyebrow">Contact</span>
+          <h2 id="contact-title">Ask us anything</h2>
+          <div class="seller">
+            <p>Sold by <b>AK</b>, the independent developer of Anti-Horizon, in Australia. Prices are in Australian dollars.</p>
+            <p>About an order? Use its chat in <a href="/store/account/">your account</a>. Anything else, write to us here and we'll reply by email.</p>
+          </div>
+        </div>
+        <form class="stack" id="contact-form">
+          <div class="split">
+            <div class="field"><label for="c-email">Your email</label><input type="email" id="c-email" required autocomplete="email"></div>
+            <div class="field"><label for="c-subject">Subject</label><input type="text" id="c-subject" required maxlength="120"></div>
+          </div>
+          <div class="field"><label for="c-body">Message</label><textarea id="c-body" required maxlength="4000"></textarea></div>
+          <p class="err" id="c-err" role="alert"></p>
+          <button class="btn btn-line btn-lg" type="submit" style="justify-self:start">Send</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <a class="brand" href="/"><img src="/logo.svg" width="22" height="22" alt=""><span>ANTI-HORIZON</span></a>
+    <nav aria-label="Pages"><a href="/">Launcher</a><a href="/store/">Store</a><a href="/store/account/">Your orders</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a><a href="/contact/">Contact</a></nav>
+    <p>Cosmetics by AK, an independent developer in Australia. © 2026.</p>
+    <p class="legal">NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</p>
+  </footer>
+
+  <script src="/store/preview3d.js"></script>
+  <script src="/menu.js"></script>
+  <script src="/store/store.js"></script>
+  <script src="/store/shop.js"></script>
+</body>
+</html>

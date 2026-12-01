@@ -1,5 +1,6 @@
 package com.antihorizon.client;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -55,6 +56,14 @@ public final class Cosmetics {
 	public record Clip(String file, long size, String sha256) {
 	}
 
+	/**
+	 * One box of a head piece made of boxes (kind "model"), in head space (skin pixels, y down, the face at -z): its
+	 * corners, its texture square (0 to 1) on every face, the point it turns about and by how much (degrees: x, y, z),
+	 * and whether it glows.
+	 */
+	public record Box(float[] b, float[] uv, float[] pivot, float[] turn, boolean glow) {
+	}
+
 	public record Look(String cape, String wings, String head) {
 		static final Look NONE = new Look(null, null, null);
 
@@ -67,7 +76,9 @@ public final class Cosmetics {
 	}
 
 	/** Cosmetics aren't released yet: until they are, the client neither asks the service nor draws any. */
-	public static final boolean RELEASED = false;
+	public static final boolean RELEASED = true;
+	/** Capes only, if true: wings and head pieces are never drawn. */
+	static final boolean CAPES_ONLY = false;
 	private static final String SERVICE = System.getProperty("antihorizon.cosmetics", "https://cosmetics.anti-horizon.com");
 	private static final Path MINE = Path.of(System.getProperty("user.home"), ".anti-horizon", "cosmetics-me.json");
 	private static final long FRESH_MS = 5 * 60_000;
@@ -82,6 +93,10 @@ public final class Cosmetics {
 	private static final Map<String, Flow> FLOWS = new HashMap<>();
 	private static final Map<String, Identifier> FACES = new HashMap<>();
 	private static final Map<String, Clip> CLIPS = new HashMap<>();
+	private static final Set<String> GLOWING = new HashSet<>();
+	private static final Set<String> RIGGED = new HashSet<>();
+	private static final Map<String, String> KINDS = new HashMap<>();
+	private static final Map<String, List<Box>> BOXES = new HashMap<>();
 	private static final ExecutorService NET = Executors.newSingleThreadExecutor(r -> {
 		Thread t = new Thread(r, "Anti-Horizon cosmetics");
 		t.setDaemon(true);
@@ -117,11 +132,61 @@ public final class Cosmetics {
 							f.has("mix") ? f.get("mix").getAsFloat() : 1f));
 				}
 			}
-			for (JsonElement e : c.getAsJsonArray("wings")) WINGS.add(e.getAsJsonObject().get("id").getAsString());
-			for (JsonElement e : c.getAsJsonArray("head")) HEAD.add(e.getAsJsonObject().get("id").getAsString());
+			for (JsonElement e : c.getAsJsonArray("wings")) {
+				JsonObject o = e.getAsJsonObject();
+				String id = o.get("id").getAsString();
+				WINGS.add(id);
+				if (o.has("glow") && o.get("glow").getAsBoolean()) GLOWING.add(id);
+				if (o.has("rig") && o.get("rig").getAsBoolean()) RIGGED.add(id);
+			}
+			for (JsonElement e : c.getAsJsonArray("head")) {
+				JsonObject o = e.getAsJsonObject();
+				String id = o.get("id").getAsString();
+				HEAD.add(id);
+				KINDS.put(id, o.has("kind") ? o.get("kind").getAsString() : id);
+				if (o.has("boxes")) {
+					List<Box> boxes = new ArrayList<>();
+					for (JsonElement be : o.getAsJsonArray("boxes")) {
+						JsonObject bo = be.getAsJsonObject();
+						float[] uv = floats(bo, "uv", null);
+						for (int i = 0; i < uv.length; i++) uv[i] /= 32f;
+						boxes.add(new Box(floats(bo, "b", null), uv, floats(bo, "p", new float[3]), floats(bo, "r", new float[3]),
+								bo.has("glow") && bo.get("glow").getAsBoolean()));
+					}
+					BOXES.put(id, List.copyOf(boxes));
+				}
+			}
 		} catch (Exception e) {
 			AntiHorizonClient.LOG.warn("Couldn't read the cosmetics list", e);
 		}
+	}
+
+	private static float[] floats(JsonObject o, String key, float[] fallback) {
+		if (!o.has(key)) return fallback;
+		JsonArray a = o.getAsJsonArray(key);
+		float[] out = new float[a.size()];
+		for (int i = 0; i < out.length; i++) out[i] = a.get(i).getAsFloat();
+		return out;
+	}
+
+	/** Whether these wings were made in Blockbench and play from a rig (Rig.java). */
+	public static boolean rigged(String wings) {
+		return RIGGED.contains(wings);
+	}
+
+	/** Whether these wings have a glow layer (<id>-glow.png). */
+	public static boolean glows(String wings) {
+		return GLOWING.contains(wings);
+	}
+
+	/** How a head piece is drawn: halo, accretion, orbit, stars, singularity or model. */
+	public static String kind(String head) {
+		return KINDS.getOrDefault(head, head);
+	}
+
+	/** The boxes of a head piece made of boxes (empty for the others). */
+	public static List<Box> boxes(String head) {
+		return BOXES.getOrDefault(head, List.of());
 	}
 
 	public static Identifier texture(String kind, String id) {
@@ -170,6 +235,13 @@ public final class Cosmetics {
 		if (mc.level == null || !Config.cosmetics) return null;
 		Entity e = mc.level.getEntity(entityId);
 		return e instanceof Player p ? of(p.getUUID()) : null;
+	}
+
+	/** Whether the player with this entity ID wears Anti-Horizon wings (which then stand in for elytra). */
+	public static boolean wearsWings(int entityId) {
+		if (!RELEASED || CAPES_ONLY) return false;
+		Look look = ofEntity(entityId);
+		return look != null && look.wings() != null;
 	}
 
 	/**
@@ -253,7 +325,7 @@ public final class Cosmetics {
 	}
 
 	private static Look look(JsonObject o) {
-		return new Look(pick(o, "cape", CAPES), pick(o, "wings", WINGS), pick(o, "head", HEAD));
+		return new Look(pick(o, "cape", CAPES), CAPES_ONLY ? null : pick(o, "wings", WINGS), CAPES_ONLY ? null : pick(o, "head", HEAD));
 	}
 
 	private static String pick(JsonObject o, String key, Set<String> known) {

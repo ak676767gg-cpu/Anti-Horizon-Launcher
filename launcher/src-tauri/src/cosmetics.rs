@@ -1,13 +1,18 @@
 // Anti-Horizon cosmetics: the cape, wings and head piece you wear, saved with the cosmetics service so other players
 // with the Anti-Horizon client see them too.
 //
-// Signing in to the service works the way joining a Minecraft server does: the service hands out a one-time server
-// ID, the launcher tells Mojang this account is joining with it, and the service asks Mojang to confirm. Your
-// Minecraft token only ever goes to Mojang. The service's own token (it can change your cosmetics, nothing else) is
-// kept for 30 days in the launcher's folder.
+// Signing in to the service uses the account's player certificate, the key pair Minecraft signs chat with: the
+// launcher gets it from Mojang, signs the service's one-time challenge with the private key, and sends the
+// certificate (the public key, with Mojang's signature saying whose it is) and that signature. The service checks
+// both without asking Mojang anything. Your Minecraft token only ever goes to Mojang, and the private key never
+// leaves this PC. The service's own token (it can change your cosmetics, nothing else) is kept for 30 days in the
+// launcher's folder.
 //
 // After a change the launcher also writes ~/.anti-horizon/cosmetics-me.json, which the client mod watches, so the
 // new look shows in a game that's already open within a couple of seconds.
+//
+// Capes are free. Wings and head pieces are free, unlocked by a community goal, or bought in the store at
+// anti-horizon.com/store: the service only lets an account wear a paid one it owns, and says which it owns.
 use crate::net::client;
 use crate::store::{e, read_json, root, write_json};
 use serde::{Deserialize, Serialize};
@@ -15,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const SERVICE: &str = "https://cosmetics.anti-horizon.com";
-const JOIN: &str = "https://sessionserver.mojang.com/session/minecraft/join";
+const CERTIFICATES: &str = "https://api.minecraftservices.com/player/certificates";
 
 fn service() -> String {
     // The development copy can be pointed at a local copy of the service; releases always use the real one.
@@ -26,12 +31,43 @@ fn service() -> String {
     SERVICE.to_string()
 }
 
-fn join_url() -> String {
+fn certificates_url() -> String {
     #[cfg(debug_assertions)]
-    if let Ok(url) = std::env::var("AH_MOJANG_JOIN") {
+    if let Ok(url) = std::env::var("AH_MOJANG_CERTS") {
         return url;
     }
-    JOIN.to_string()
+    CERTIFICATES.to_string()
+}
+
+/// Standard base64, as inside a PEM block (line breaks skipped).
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The base64 between a PEM block's BEGIN and END lines.
+fn pem_body(text: &str) -> String {
+    text.lines().map(str::trim).filter(|l| !l.starts_with("-----")).collect()
 }
 
 /// One player's cosmetics: the ID of each, or nothing.
@@ -49,7 +85,19 @@ pub struct Look {
 pub struct Mine {
     /// The account's name, or nothing when no account is added yet (the window then only previews).
     name: Option<String>,
+    /// Why the cosmetics service didn't let this account in, when it didn't (the window shows it).
+    problem: Option<String>,
     look: Look,
+    /// The paid pieces this account owns: [{slot, id}].
+    owned: Value,
+    /// What the store says about each piece (free, paid, goal...), or null when it can't be reached.
+    store: Value,
+}
+
+/// Why a call to the service didn't work: it couldn't be reached (keep going on this PC), or it said no.
+enum Fail {
+    Offline(String),
+    Refused(String),
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -63,7 +111,7 @@ fn tokens_path() -> std::path::PathBuf {
 }
 
 /// A service token for this account: the saved one while it has a day left, else a new sign-in.
-async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, String> {
+async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fail> {
     let mut saved: HashMap<String, Token> = read_json(&tokens_path()).unwrap_or_default();
     if !fresh {
         if let Some(t) = saved.get(&account.uuid) {
@@ -73,66 +121,113 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, St
         }
     }
     let svc = service();
-    let unreachable = |err: reqwest::Error| format!("Couldn't reach the cosmetics service ({err})");
-    let start: Value = client()
-        .post(format!("{svc}/v1/login/start"))
-        .json(&json!({ "name": account.name }))
-        .send()
-        .await
-        .map_err(unreachable)?
-        .error_for_status()
-        .map_err(unreachable)?
-        .json()
-        .await
-        .map_err(e)?;
-    let server_id = start.get("serverId").and_then(Value::as_str).ok_or("The cosmetics service didn't answer properly.")?;
-    let joined = client()
-        .post(join_url())
-        .json(&json!({ "accessToken": account.mc_token, "selectedProfile": account.uuid.replace('-', ""), "serverId": server_id }))
-        .send()
-        .await
-        .map_err(|err| format!("Couldn't reach Mojang ({err})"))?;
-    if !joined.status().is_success() {
-        return Err(format!("Mojang didn't accept the sign-in (HTTP {}). Try again in a minute.", joined.status().as_u16()));
+    let offline = |err: reqwest::Error| Fail::Offline(format!("Couldn't reach the cosmetics service ({err})"));
+    let refused = |msg: &str| Fail::Refused(msg.to_string());
+    let start = client().post(format!("{svc}/v1/login/challenge")).send().await.map_err(offline)?;
+    if !start.status().is_success() {
+        return Err(Fail::Offline(format!("The cosmetics service had a problem (HTTP {}).", start.status().as_u16())));
     }
+    let start: Value = start.json().await.map_err(offline)?;
+    let challenge = start.get("challenge").and_then(Value::as_str).ok_or_else(|| refused("The cosmetics service didn't answer properly."))?;
+
+    // The account's player certificate, from Mojang.
+    let got = client()
+        .post(certificates_url())
+        .bearer_auth(&account.mc_token)
+        .body("")
+        .send()
+        .await
+        .map_err(|err| Fail::Offline(format!("Couldn't reach Mojang ({err})")))?;
+    if !got.status().is_success() {
+        return Err(Fail::Refused(format!(
+            "Mojang didn't hand over this account's player key (HTTP {}). Sign in to the account again from Accounts.",
+            got.status().as_u16()
+        )));
+    }
+    let cert: Value = got.json().await.map_err(offline)?;
+    let text = |path: &[&str]| path.iter().try_fold(&cert, |v, k| v.get(*k)).and_then(Value::as_str);
+    let (Some(private), Some(public), Some(key_signature), Some(expires_at)) =
+        (text(&["keyPair", "privateKey"]), text(&["keyPair", "publicKey"]), text(&["publicKeySignatureV2"]), text(&["expiresAt"]))
+    else {
+        return Err(refused("Mojang's player key came back incomplete."));
+    };
+
+    // The challenge, signed with the private key, in words that can't mean anything anywhere else.
+    let uuid = account.uuid.replace('-', "").to_lowercase();
+    let pair = unbase64(&pem_body(private))
+        .and_then(|der| ring::signature::RsaKeyPair::from_pkcs8(&der).ok())
+        .ok_or_else(|| refused("Mojang's player key couldn't be read."))?;
+    let mut signature = vec![0u8; pair.public().modulus_len()];
+    pair.sign(
+        &ring::signature::RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        format!("anti-horizon-cosmetics|{challenge}|{uuid}").as_bytes(),
+        &mut signature,
+    )
+    .map_err(|_| refused("Couldn't sign with the player key."))?;
+
     let done = client()
-        .post(format!("{svc}/v1/login/finish"))
-        .json(&json!({ "name": account.name, "serverId": server_id }))
+        .post(format!("{svc}/v1/login/key"))
+        .json(&json!({
+            "uuid": uuid, "name": account.name, "challenge": challenge, "expiresAt": expires_at,
+            "publicKey": pem_body(public), "keySignature": key_signature, "signature": crate::installed::base64(&signature),
+        }))
         .send()
         .await
-        .map_err(unreachable)?;
-    if !done.status().is_success() {
-        return Err(format!("The cosmetics service couldn't confirm your account (HTTP {}).", done.status().as_u16()));
+        .map_err(offline)?;
+    let status = done.status();
+    if status.is_server_error() {
+        return Err(Fail::Offline(format!("The cosmetics service had a problem (HTTP {}).", status.as_u16())));
     }
-    let v: Value = done.json().await.map_err(e)?;
+    let v: Value = done.json().await.map_err(offline)?;
+    if !status.is_success() {
+        let why = v.get("error").and_then(Value::as_str).unwrap_or("it said no");
+        return Err(Fail::Refused(format!("The cosmetics service couldn't confirm your account: {why}.")));
+    }
     let t = Token {
-        token: v.get("token").and_then(Value::as_str).ok_or("No token came back.")?.to_string(),
+        token: v.get("token").and_then(Value::as_str).ok_or_else(|| refused("No token came back."))?.to_string(),
         expires: v.get("expires").and_then(Value::as_u64).unwrap_or(0),
     };
     saved.insert(account.uuid.clone(), t.clone());
-    write_json(&tokens_path(), &saved)?;
+    write_json(&tokens_path(), &saved).map_err(Fail::Offline)?;
     Ok(t.token)
 }
 
-/// Calls the service as this account, signing in again once if the saved token was turned away.
-async fn signed(account: &crate::auth::Account, method: reqwest::Method, body: Option<&Look>) -> Result<Look, String> {
+/// Calls the service as this account, signing in again once if the saved token was turned away. Its answer: the look,
+/// and which paid pieces the account owns.
+async fn signed(account: &crate::auth::Account, method: reqwest::Method, body: Option<&Look>) -> Result<(Look, Value), Fail> {
     for attempt in 0..2 {
         let t = token(account, attempt == 1).await?;
         let mut req = client().request(method.clone(), format!("{}/v1/me", service())).bearer_auth(&t);
         if let Some(b) = body {
             req = req.json(b);
         }
-        let res = req.send().await.map_err(|err| format!("Couldn't reach the cosmetics service ({err})"))?;
+        let res = req.send().await.map_err(|err| Fail::Offline(format!("Couldn't reach the cosmetics service ({err})")))?;
         if res.status().as_u16() == 401 && attempt == 0 {
             continue;
         }
+        if res.status().is_server_error() {
+            return Err(Fail::Offline(format!("The cosmetics service had a problem (HTTP {}).", res.status().as_u16())));
+        }
         if !res.status().is_success() {
             let msg = res.json::<Value>().await.ok().and_then(|v| v.get("error").and_then(Value::as_str).map(String::from));
-            return Err(msg.unwrap_or_else(|| "The cosmetics service said no.".into()));
+            return Err(Fail::Refused(msg.unwrap_or_else(|| "The cosmetics service said no.".into())));
         }
-        return res.json::<Look>().await.map_err(e);
+        let v: Value = res.json().await.map_err(|err| Fail::Offline(e(err)))?;
+        let owned = v.get("owned").cloned().unwrap_or_else(|| json!([]));
+        let look = serde_json::from_value(v).map_err(|err| Fail::Offline(e(err)))?;
+        return Ok((look, owned));
     }
-    Err("The cosmetics service didn't accept the sign-in.".into())
+    Err(Fail::Refused("The cosmetics service didn't accept the sign-in.".into()))
+}
+
+/// What the store says about each wing and head piece (public, no sign-in).
+async fn store_items() -> Value {
+    let res = client().get(format!("{}/v1/store", service())).send().await;
+    match res {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
 }
 
 /// Tells an open game straight away (the client mod watches this file).
@@ -147,19 +242,53 @@ fn tell_game(uuid: &str, look: &Look) {
 #[tauri::command]
 pub async fn cosmetics_get() -> Result<Mine, String> {
     let Ok(account) = crate::auth::account_for_launch().await else {
-        return Ok(Mine { name: None, look: Look::default() });
+        return Ok(Mine { name: None, problem: None, look: Look::default(), owned: json!([]), store: store_items().await });
     };
-    let look = signed(&account, reqwest::Method::GET, None).await?;
-    Ok(Mine { name: Some(account.name), look })
+    // From the service when it answers, else what was last saved on this PC.
+    let mine = signed(&account, reqwest::Method::GET, None).await;
+    let store = store_items().await;
+    let (look, owned, problem) = match mine {
+        Ok((look, owned)) => (look, owned, None),
+        Err(Fail::Refused(why)) => (saved_here(&account.uuid), json!([]), Some(why)),
+        Err(Fail::Offline(why)) => (saved_here(&account.uuid), json!([]), Some(format!("{why}. This is what this PC saved last."))),
+    };
+    Ok(Mine { name: Some(account.name), problem, look, owned, store })
+}
+
+/// The look last saved on this PC for this account (the file the client mod reads).
+fn saved_here(uuid: &str) -> Look {
+    let path = crate::platform::home().join(".anti-horizon").join("cosmetics-me.json");
+    read_json::<Value>(&path)
+        .filter(|v| v.get("uuid").and_then(Value::as_str) == Some(uuid))
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
 }
 
 /// Wears these cosmetics on the selected account.
+#[derive(Serialize)]
+pub struct Saved {
+    look: Look,
+    /// Whether the cosmetics service has it too (so other players see it), or only this PC.
+    shared: bool,
+    owned: Value,
+}
+
+/// Wears these cosmetics on the selected account: in your own game straight away (the client mod reads the file this
+/// writes), and for everyone else once the cosmetics service has it.
 #[tauri::command]
-pub async fn cosmetics_set(look: Look) -> Result<Look, String> {
+pub async fn cosmetics_set(look: Look) -> Result<Saved, String> {
     let account = crate::auth::account_for_launch().await?;
-    let saved = signed(&account, reqwest::Method::PUT, Some(&look)).await?;
-    tell_game(&account.uuid, &saved);
-    Ok(saved)
+    let before = saved_here(&account.uuid);
+    tell_game(&account.uuid, &look);
+    match signed(&account, reqwest::Method::PUT, Some(&look)).await {
+        Ok((saved, owned)) => Ok(Saved { look: saved, shared: true, owned }),
+        // Not yours to wear (a paid piece not bought yet): put back what was on.
+        Err(Fail::Refused(msg)) => {
+            tell_game(&account.uuid, &before);
+            Err(msg)
+        }
+        Err(Fail::Offline(_)) => Ok(Saved { look, shared: false, owned: json!([]) }),
+    }
 }
 
 #[cfg(test)]
@@ -167,7 +296,8 @@ mod tests {
     use super::*;
 
     /// Against a local copy of the service and a stand-in for Mojang:
-    ///   AH_COSMETICS=http://127.0.0.1:8787 AH_MOJANG_JOIN=http://127.0.0.1:8799/join cargo test cosmetics -- --ignored
+    ///   AH_COSMETICS=http://127.0.0.1:8787 AH_MOJANG_CERTS=http://127.0.0.1:8799/player/certificates \
+    ///   cargo test cosmetics -- --ignored
     #[test]
     #[ignore]
     fn sign_in_and_wear() {
@@ -181,16 +311,21 @@ mod tests {
             ..Default::default()
         };
         tauri::async_runtime::block_on(async {
-            let want = Look { cape: Some("torus".into()), wings: Some("gold".into()), head: Some("crown".into()) };
-            let got = signed(&account, reqwest::Method::PUT, Some(&want)).await.expect("put");
-            assert_eq!(got, want);
-            let back = signed(&account, reqwest::Method::GET, None).await.expect("get");
-            assert_eq!(back, want);
+            let ok = |r: Result<(Look, Value), Fail>| match r {
+                Ok((look, _)) => look,
+                Err(Fail::Offline(m) | Fail::Refused(m)) => panic!("{m}"),
+            };
+            let want = Look { cape: Some("crimson".into()), wings: Some("angel".into()), head: Some("halo".into()) };
+            assert_eq!(ok(signed(&account, reqwest::Method::PUT, Some(&want)).await), want);
+            assert_eq!(ok(signed(&account, reqwest::Method::GET, None).await), want);
+            // A paid piece nobody bought is refused.
+            let paid = Look { wings: Some("phoenix".into()), ..Default::default() };
+            assert!(matches!(signed(&account, reqwest::Method::PUT, Some(&paid)).await, Err(Fail::Refused(_))));
             // A saved token is used again without signing in.
             let saved: HashMap<String, Token> = read_json(&tokens_path()).unwrap();
             assert!(saved.contains_key(&account.uuid));
             let none = Look::default();
-            assert_eq!(signed(&account, reqwest::Method::PUT, Some(&none)).await.expect("clear"), none);
+            assert_eq!(ok(signed(&account, reqwest::Method::PUT, Some(&none)).await), none);
         });
     }
 }

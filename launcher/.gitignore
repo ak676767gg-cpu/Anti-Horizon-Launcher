@@ -6,3 +6,5 @@
 __pycache__/
 /site-out/
 /site-assets/
+# wrangler's local cache: holds the Cloudflare account's ID and name
+.wrangler/

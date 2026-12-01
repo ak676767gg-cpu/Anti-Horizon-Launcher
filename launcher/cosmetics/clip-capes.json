@@ -178,5 +178,59 @@
         1
       ]
     }
+  },
+  {
+    "id": "clip-aurora",
+    "name": "Aurora",
+    "clip": {
+      "file": "cape-aurora.ahv",
+      "size": 5723516,
+      "sha256": "58dda8835940ed7362adb3f751b6598b87d6ec83663d94cb6a22c825253eda8b",
+      "frames": 480,
+      "fps": 24,
+      "video": "aurora",
+      "crop": [
+        0,
+        0,
+        1,
+        1
+      ]
+    }
+  },
+  {
+    "id": "clip-storm",
+    "name": "Storm Clouds",
+    "clip": {
+      "file": "cape-storm.ahv",
+      "size": 3564497,
+      "sha256": "ead25b57f6f559c3a7cf7ac74a1eef5c5d3553b4a4187bbdf696b67b20742f11",
+      "frames": 480,
+      "fps": 24,
+      "video": "storm",
+      "crop": [
+        0,
+        0,
+        1,
+        1
+      ]
+    }
+  },
+  {
+    "id": "clip-night-sky",
+    "name": "Night Sky",
+    "clip": {
+      "file": "cape-night-sky.ahv",
+      "size": 3414001,
+      "sha256": "4e334f336dd1e50ad5d03be706c91f13baf0e0c00b5fcfd111e3bc9255750388",
+      "frames": 480,
+      "fps": 24,
+      "video": "night-sky",
+      "crop": [
+        0,
+        0,
+        1,
+        1
+      ]
+    }
   }
 ]

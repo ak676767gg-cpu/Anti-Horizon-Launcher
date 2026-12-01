@@ -43,11 +43,12 @@ dependencies = [
 
 [[package]]
 name = "anti-horizon-launcher"
-version = "0.2.14"
+version = "0.2.19"
 dependencies = [
  "futures",
  "libc",
  "reqwest 0.12.28",
+ "ring",
  "serde",
  "serde_json",
  "sha1",

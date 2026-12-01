@@ -26,7 +26,7 @@ import java.nio.file.Files;
 /**
  * The Anti-Horizon menu, opened with Right Shift. Like the launcher's home screen: a glass bar slides in at the top right
  * with a tab for each page and a lens that glides to the open one, who's playing beside it, the brand at the top left,
- * and the page itself on a glass panel underneath, on the right too. Drawn by hand each frame over the game's own background blur.
+ * and the page itself on a glass panel underneath, on the right too. Drawn by hand each frame over a light dim of the game (no blur).
  * Every clickable thing registers its area while it is drawn, so what you see is exactly what you can click.
  */
 public final class ClientMenu extends Screen {
@@ -100,7 +100,7 @@ public final class ClientMenu extends Screen {
 	private static List<Module> modules(Minecraft mc) {
 		List<Module> list = new ArrayList<>();
 		for (Hud.Module m : Hud.ALL) list.add(new Module(m.name, "HUD", m.glyph, m.about, null, m::on, m::set, null));
-		if (Cosmetics.RELEASED) list.add(new Module("Cosmetics", "Mods", "AH", "Anti-Horizon capes, wings and halos on players. Pick yours in the launcher.", null,
+		if (Cosmetics.RELEASED) list.add(new Module("Cosmetics", "Mods", "AH", "Anti-Horizon capes on players, some of them live. Pick yours in the launcher.", null,
 				() -> Config.cosmetics, on -> {
 					Config.cosmetics = on;
 					Config.save();
@@ -168,7 +168,10 @@ public final class ClientMenu extends Screen {
 
 	@Override
 	public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float delta) {
-		super.renderBackground(g, mouseX, mouseY, delta);
+		// No blur: Minecraft's full-screen blur is the most expensive thing a menu can draw, and it made opening this one
+		// stutter. A light dim keeps the panels readable over the game.
+		if (minecraft != null && minecraft.level != null) g.fill(0, 0, width, height, 0x59000000);
+		else super.renderBackground(g, mouseX, mouseY, delta);
 		motion.tick();
 		hits.clear();
 		float open = Config.animations ? Ui.ease((System.currentTimeMillis() - openedAt) / 260f) : 1f;

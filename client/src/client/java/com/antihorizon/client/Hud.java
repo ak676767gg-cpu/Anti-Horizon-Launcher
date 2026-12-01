@@ -646,8 +646,24 @@ final class Hud {
 			return kinds;
 		}
 
-		/** Each kind with its count; only those you have, or all of them with example counts in the editor. */
+		private static List<Object[]> counted;
+		private static long countedAt = Long.MIN_VALUE;
+		private static boolean countedSample;
+
+		/**
+		 * Each kind with its count; only those you have, or all of them with example counts in the editor. Counted once a
+		 * game tick (it's asked for three times every frame).
+		 */
 		private static List<Object[]> counts(Minecraft mc, boolean sample) {
+			long now = mc.level != null ? mc.level.getGameTime() : System.currentTimeMillis() / 50;
+			if (counted != null && now == countedAt && sample == countedSample) return counted;
+			counted = countNow(mc, sample);
+			countedAt = now;
+			countedSample = sample;
+			return counted;
+		}
+
+		private static List<Object[]> countNow(Minecraft mc, boolean sample) {
 			List<Object[]> out = new ArrayList<>();
 			for (Kind k : kinds()) {
 				int n = 0;

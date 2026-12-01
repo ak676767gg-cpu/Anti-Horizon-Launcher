@@ -5,6 +5,7 @@
 	"plugin": "com.antihorizon.boot.MixinGate$V263",
 	"compatibilityLevel": "JAVA_21",
 	"client": [
+		"ElytraMixin",
 		"PanoramaMixin",
 		"SkinMixin"
 	],
