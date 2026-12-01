@@ -1995,15 +1995,57 @@ async function importPack(ev) {
 // changes for other players until Save, which keeps it with the Anti-Horizon cosmetics service.
 const cos = {
   catalog: null, saved: {}, look: {}, name: null, tab: "cape", busy: false, error: "", skin: "", slim: false, viewer: null,
+  owned: [], store: null,
 };
-const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats and halos"]];
+const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"]];
+const COS_SETS = { "anti-horizon": "Anti-Horizon", end: "End", sift: "Sift" };
+const STORE_URL = "https://anti-horizon.com/store/";
 const COS_ABOUT = {
-  accretion: "A black hole's disk, turning around your head",
+  angel: "Moon-white wings on a silver frame",
+  aurora: "Deep green sails edged in northern-lights violet",
+  autumn: "Rust and amber, like a forest in October",
+  drake: "Blood-red dragon wings with black bones",
+  frost: "Ice-blue wings that look cut from a glacier",
+  gold: "Burnished gold wings with a claw at each tip",
+  horizon: "Black as a black hole, rimmed with glowing gold",
+  nebula: "A violet night sky full of shining stars",
+  phoenix: "Wings of fire that burn brighter toward the tips",
+  void: "Deep navy wings, scattered with stars",
+  amethyst: "Violet crystal wings that shed sparks",
+  dragon: "Dragon black, with magenta sparks drifting off",
+  endstone: "Pale end stone in a dark obsidian frame",
+  pearl: "Ender pearl green, glowing along the edges",
+  purpur: "Purpur pink, tile by tile",
+  shulker: "Shulker purple with little golden lights",
+  blub: "Sky-blue wings on a silver frame",
+  carapace: "Sand and bark, patterned like a moth",
+  ichor: "Colours that shift and flow while you watch",
+  "sift-blossom": "Cherry-blossom pink on silver",
+  "sift-gate": "Dark teal with pink lights, like a gate at night",
+  "singers-meadow": "Meadow green with yellow fireflies",
   halo: "A glowing white ring above your head",
-  angel: "White feathers that stand tall, fold and spread as you move",
-  gold: "Gold feathers, jointed like a real wing. Elytra replace them while worn",
-  void: "Dark feathers, gold tips, full of stars",
+  accretion: "A black hole's disk, turning around your head",
+  orbit: "Three little worlds circling your head",
+  starlight: "A ring of twinkling stars",
+  singularity: "A tiny black hole floating above you",
+  horns: "Curved void horns with glowing tips",
+  ears: "Fox ears, soft and orange",
+  wizard: "A tall starry hat with a glowing tip",
 };
+/** Whether this account may wear it: capes always; others if free, unlocked by a goal, or owned. */
+function cosWearable(kind, id) {
+  if (!id || kind === "cape") return true;
+  if (cos.owned.some((o) => o.slot === kind && o.id === id)) return true;
+  const st = cos.store?.items?.[kind]?.find((x) => x.id === id);
+  if (!st) return false;
+  return st.status === "free" || (st.status === "goal" && st.reached);
+}
+function cosTag(kind, id) {
+  if (kind === "cape" || cosWearable(kind, id)) return null;
+  const st = cos.store?.items?.[kind]?.find((x) => x.id === id);
+  if (!st) return h("span", { class: "cos-lock" }, "Store");
+  return h("span", { class: "cos-lock" }, st.status === "paid" ? `A$${(st.price / 100).toFixed(2)}` : st.status === "goal" ? "Goal" : "Locked");
+}
 const sameLook = (a, b) => ["cape", "wings", "head"].every((k) => (a[k] || null) === (b[k] || null));
 
 async function enterCosmetics() {
@@ -2017,8 +2059,12 @@ async function enterCosmetics() {
   cos.catalog = catalog.status === "fulfilled" ? catalog.value : { cape: [], wings: [], head: [] };
   if (mine.status === "fulfilled") {
     cos.name = mine.value.name;
-    cos.saved = { ...mine.value.look };
-    cos.look = { ...mine.value.look };
+    const l = mine.value.look;
+    cos.saved = { cape: l.cape || null, wings: l.wings || null, head: l.head || null };
+    cos.look = { ...cos.saved };
+    cos.owned = Array.isArray(mine.value.owned) ? mine.value.owned : [];
+    cos.store = mine.value.store || null;
+    if (mine.value.problem) cos.error = `Your purchases can't show: ${mine.value.problem}`;
   } else {
     cos.name = state.accounts.find((a) => a.selected)?.name || null;
     cos.error = String(mine.reason);
@@ -2046,9 +2092,11 @@ async function saveCosmetics() {
   cos.error = "";
   renderCosmetics(true);
   try {
-    cos.saved = { ...(await invoke("cosmetics_set", { look: { cape: cos.look.cape || null, wings: cos.look.wings || null, head: cos.look.head || null } })) };
+    const done = await invoke("cosmetics_set", { look: { cape: cos.look.cape || null, wings: cos.look.wings || null, head: cos.look.head || null } });
+    cos.saved = { cape: done.look.cape || null, wings: done.look.wings || null, head: done.look.head || null };
     cos.look = { ...cos.saved };
-    toast("Saved. Everyone with the Anti-Horizon client sees them on you now.");
+    if (Array.isArray(done.owned) && done.owned.length) cos.owned = done.owned;
+    toast(done.shared ? "Saved. Everyone with the Anti-Horizon client sees it on you now." : "Saved. It's on you in your game now.");
   } catch (err) {
     cos.error = String(err);
   }
@@ -2064,29 +2112,39 @@ function renderCosmetics(keepStage) {
   let stage = body.querySelector(".cos-stage");
   if (!keepStage || !stage) {
     const canvas = h("canvas", { class: "cos-preview", width: "560", height: "880", "aria-label": "Preview: drag to turn" });
-    stage = h("div", { class: "skin-stage cos-stage" }, canvas, h("span", { class: "cos-hint" }, "Drag to turn"));
+    const fly = h("button", { class: "cos-fly", type: "button", "aria-pressed": "false", hidden: true, onclick: () => {
+      if (!cos.viewer) return;
+      cos.viewer.flying = !cos.viewer.flying;
+      fly.setAttribute("aria-pressed", String(cos.viewer.flying));
+      fly.textContent = cos.viewer.flying ? "Flying" : "Fly";
+    } }, "Fly");
+    stage = h("div", { class: "skin-stage cos-stage" }, canvas, fly, h("span", { class: "cos-hint" }, "Drag to turn"));
     try {
-      cos.viewer = new Preview3D.Viewer(canvas, {
-        flows: Object.fromEntries(cos.catalog.cape.filter((c) => c.flow).map((c) => [c.id, c.flow])),
-        clips: Object.fromEntries(cos.catalog.cape.filter((c) => c.clip).map((c) => [c.id, c.clip])),
-        video: clipUrl,
-      });
+      cos.viewer = new Preview3D.Viewer(canvas, { catalog: cos.catalog, video: clipUrl });
       cos.viewer.set(cos.skin, cos.slim, cos.look);
       cos.viewer.run();
     } catch {
       stage.replaceChildren(empty("The 3D preview needs WebGL, which this PC's graphics driver turned off."));
     }
   }
+  // Wings made to fly can be seen flying.
+  const flyBtn = stage.querySelector(".cos-fly");
+  if (flyBtn) flyBtn.hidden = !(cos.viewer && cos.look.wings && cos.viewer.rigged.has(cos.look.wings));
   const changed = !sameLook(cos.look, cos.saved);
+  // Something picked that this account doesn't own yet: it can be tried on here, and bought in the store.
+  const locked = ["wings", "head"].map((k) => [k, cos.look[k]]).filter(([k, id]) => id && !cosWearable(k, id));
   const wearing = ["cape", "wings", "head"].map((k) => cos.catalog[k].find((c) => c.id === cos.look[k])?.name).filter(Boolean);
   const left = h("div", { class: "skin-left" },
     stage,
     h("p", { class: "skin-who" }, cos.name ? h("span", {}, cos.name, h("small", {}, changed ? "Not saved yet" : "Wearing now")) : h("span", {}, "Preview", h("small", {}, "Add an account to wear them"))),
     h("p", { class: "cos-wearing" }, wearing.length ? wearing.join(" · ") : "Nothing on"),
     cos.error ? h("p", { class: "form-error", role: "alert" }, cos.error) : null,
-    cos.name
-      ? h("button", { class: "btn btn-gold btn-lg", disabled: !changed || cos.busy, onclick: saveCosmetics }, icon("check"), cos.busy ? "Saving" : "Save cosmetics")
-      : h("button", { class: "btn btn-gold btn-lg", onclick: addAccount }, icon("plus"), "Add account"),
+    locked.length
+      ? h("button", { class: "btn btn-gold btn-lg", onclick: () => invoke("open_url", { url: `${STORE_URL}#${locked[0][0]}-${locked[0][1]}` }).catch(() => {}) }, icon("download"), "Get it in the store")
+      : cos.name
+        ? h("button", { class: "btn btn-gold btn-lg", disabled: !changed || cos.busy, onclick: saveCosmetics }, icon("check"), cos.busy ? "Saving" : "Save cosmetics")
+        : h("button", { class: "btn btn-gold btn-lg", onclick: addAccount }, icon("plus"), "Add account"),
+    locked.length ? h("p", { class: "cos-note" }, "You're trying on something you don't own yet. Once you have it, it unlocks here.") : null,
     changed && !cos.busy ? h("button", { class: "btn-text", onclick: () => { cos.look = { ...cos.saved }; cos.viewer?.set(cos.skin, cos.slim, cos.look); renderCosmetics(true); } }, "Undo changes") : null);
 
   const tabs = h("nav", { class: "glass itabs skin-tabs", "aria-label": "Cosmetics" },
@@ -2094,7 +2152,7 @@ function renderCosmetics(keepStage) {
   const items = cos.catalog[cos.tab] || [];
   const card = (id, name, about, picture) => h("div", { class: (cos.look[cos.tab] || null) === id ? "cos-card is-picked" : "cos-card" },
     h("button", { class: "cos-pick", type: "button", "aria-pressed": String((cos.look[cos.tab] || null) === id), onclick: () => cosPick(cos.tab, id) },
-      h("span", { class: `cos-pic cos-pic-${cos.tab}` }, picture, cos.catalog[cos.tab]?.find((c) => c.id === id)?.clip ? h("span", { class: "live-tag" }, "Live") : null),
+      h("span", { class: `cos-pic cos-pic-${cos.tab}` }, picture, cos.catalog[cos.tab]?.find((c) => c.id === id)?.clip ? h("span", { class: "live-tag" }, "Live") : null, id ? cosTag(cos.tab, id) : null),
       h("strong", {}, name),
       about ? h("small", {}, about) : null));
   const picture = (c) => cos.tab === "cape" ? h("img", { src: `cosmetics/cape/${c.id}-face-far.png`, alt: "" })
@@ -2102,8 +2160,15 @@ function renderCosmetics(keepStage) {
     : h("img", { src: `cosmetics/thumb/head-${c.id}.png`, alt: "" });
   const grid = h("div", { class: `cos-grid cos-grid-${cos.tab}` },
     card(null, "None", "", h("span", { class: "cos-none", "aria-hidden": "true" }, icon("close"))),
-    ...items.map((c) => card(c.id, c.name, COS_ABOUT[c.id] || "", picture(c))));
-  const note = h("p", { class: "cos-note" }, "Free. Seen by everyone who plays with the Anti-Horizon client, on any server.");
+    ...items.flatMap((c, i) => {
+      const card1 = card(c.id, c.name, COS_ABOUT[c.id] || "", picture(c));
+      if (cos.tab !== "wings" || !c.set || c.set === items[i - 1]?.set) return [card1];
+      const n = items.filter((x) => x.set === c.set).length;
+      return [h("div", { class: "cos-set" }, h("strong", {}, COS_SETS[c.set] || c.set), h("small", {}, `${n} wings`)), card1];
+    }));
+  const note = h("p", { class: "cos-note" }, cos.tab === "cape"
+    ? "Free. Seen by everyone who plays with the Anti-Horizon client, on any server."
+    : h("span", {}, "Seen by everyone who plays with the Anti-Horizon client. Some are free; others are in the ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); invoke("open_url", { url: STORE_URL }).catch(() => {}); } }, "store"), "."));
   body.replaceChildren(left, h("div", { class: "skin-right" }, tabs, h("div", { class: "skin-pane" }, grid), note));
 }
 

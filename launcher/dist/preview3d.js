@@ -163,14 +163,17 @@ const Preview3D = (() => {
   }
 
   // Jointed pixel wings, as the client mod draws them (CosmeticsLayer.java): shoulder, forearm and hand.
-  const PIECES = [[6, 12, 0, 12, 24], [8, 15, 12, 16, 30], [11, 18, 28, 22, 36]];
-  const REST = [[30, 64], [10, 20], [12, -28]];
-  function wings(batches, tex, t) {
+  // Drawn 1.25 times wider than the art; on the back, out to the sides, the tips about level with the shoulders.
+  const WIDE = 1.25;
+  const PIECES = [[6 * WIDE, 12, 0, 12, 24], [8 * WIDE, 15, 12, 16, 30], [11 * WIDE, 18, 28, 22, 36]];
+  const REST = [[26, 16], [14, -6], [12, -12]];
+  function wings(batches, tex, glow, t) {
     if (!tex) return;
-    const b = batches.get(tex, 0);
+    const b = batches.get(tex, 0), g = glow ? batches.get(glow, 2) : null;
+    const pulse = 0.78 + 0.22 * Math.sin(t * 0.12);
     const rate = 0.07, beat = 3;
     for (const side of [-1, 1]) {
-      let m = chain(FLIP, T(side * 1.5, 1.0, 2.4));
+      let m = chain(FLIP, T(side * 1.5, 2.0, 2.4));
       for (let k = 0; k < 3; k++) {
         const yaw = REST[k][0], roll = REST[k][1] + Math.sin(t * rate - k * 0.7) * beat * (k === 0 ? 1 : 0.7);
         if (k > 0) m = mul(m, T(side * PIECES[k - 1][0], 0, 0));
@@ -178,32 +181,142 @@ const Preview3D = (() => {
         const [w, h, ax, aw, ah] = PIECES[k];
         const x = side * w, u0 = ax / 64, u1 = (ax + aw) / 64, v1 = ah / 64;
         b.quad(m, [0, -0.5, 0], [x, -0.5, 0], [x, h, 0], [0, h, 0], [u0, 0], [u1, 0], [u1, v1], [u0, v1], [0, 0, 1]);
+        g?.quad(m, [0, -0.5, 0], [x, -0.5, 0], [x, h, 0], [0, h, 0], [u0, 0], [u1, 0], [u1, v1], [u0, v1], [0, 0, 1], pulse);
       }
     }
   }
 
-  function head(batches, kind, tex, t) {
-    if (!tex) return;
+  // ---------------------------------------------------------------- rigged wings
+  // Wings made in Blockbench (tools/wings-import.py in the client): bones turning about absolute pivots, quads at their
+  // rest places, and "idle" and "flap" animations. CosmeticsLayer.java plays them the same way.
+
+  /** A channel's value at time t: its keyframes [t, x, y, z, ...], straight between them or smoothly (Catmull-Rom). */
+  function sample(flat, t, smooth) {
+    const n = flat.length / 4;
+    const at = (i) => { const k = Math.max(0, Math.min(n - 1, i)) * 4; return [flat[k + 1], flat[k + 2], flat[k + 3]]; };
+    if (n === 1 || t <= flat[0]) return at(0);
+    if (t >= flat[(n - 1) * 4]) return at(n - 1);
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (flat[mid * 4] <= t) lo = mid; else hi = mid; }
+    const t0 = flat[lo * 4], t1 = flat[hi * 4], f = t1 > t0 ? (t - t0) / (t1 - t0) : 0;
+    const a = at(lo), b = at(hi);
+    if (!smooth) return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+    const p0 = at(lo - 1), p3 = at(hi + 1), f2 = f * f, f3 = f2 * f;
+    return [0, 1, 2].map((k) => 0.5 * (2 * a[k] + (-p0[k] + b[k]) * f + (2 * p0[k] - 5 * a[k] + 4 * b[k] - p3[k]) * f2 + (-p0[k] + 3 * a[k] - 3 * b[k] + p3[k]) * f3));
+  }
+
+  /** Every bone's matrix (body space) for an animation at a time in seconds. */
+  function rigPose(rig, name, seconds) {
+    const anim = rig.anims[name] || rig.anims.idle;
+    const moved = rig.bones.map(() => [[0, 0, 0], [0, 0, 0], [1, 1, 1]]);
+    if (anim) {
+      const t = anim.loop ? seconds % anim.len : Math.min(seconds, anim.len);
+      for (const [bone, kind, smooth, flat] of anim.ch) moved[bone][kind] = sample(flat, t, smooth);
+    }
+    const out = [];
+    rig.bones.forEach(([parent, px, py, pz, rx, ry, rz], i) => {
+      const [d, r, sc] = moved[i];
+      const local = chain(T(px + d[0], py + d[1], pz + d[2]), RZ(rz + r[2]), RY(ry + r[1]), RX(rx + r[0]), S(sc[0], sc[1], sc[2]), T(-px, -py, -pz));
+      out.push(parent >= 0 ? mul(out[parent], local) : local);
+    });
+    return out;
+  }
+
+  function rigWings(batches, rig, tex, base, seconds, flying) {
+    if (!rig || !tex) return;
+    const solid = batches.get(tex, 0), light = batches.get(tex, 2);
+    const pose = rigPose(rig, flying ? "flap" : "idle", seconds);
+    const frames = rig.frames || 1;
+    const frame = frames > 1 ? Math.floor((seconds * 20) / Math.max(1, rig.frametime)) % frames : 0;
+    const v = (x) => (frames > 1 ? (frame + x) / frames : x);
+    for (const q of rig.quads) {
+      const bone = q[0], m = mul(base, pose[bone]);
+      const glow = rig.bones[bone][7];
+      (glow ? light : solid).quad(m, [q[1], q[2], q[3]], [q[6], q[7], q[8]], [q[11], q[12], q[13]], [q[16], q[17], q[18]],
+        [q[4], v(q[5])], [q[9], v(q[10])], [q[14], v(q[15])], [q[19], v(q[20])], [q[21], q[22], q[23]]);
+    }
+  }
+
+  // Shapes the head pieces are made of (CosmeticsLayer.java has the same).
+  function torus(b, m, r, a, alpha = 1, n = 40, k = 8) {
+    const at = (i, j) => {
+      const u = (2 * Math.PI * i) / n, v = (2 * Math.PI * j) / k;
+      return [(r + a * Math.cos(v)) * Math.cos(u), a * Math.sin(v), (r + a * Math.cos(v)) * Math.sin(u)];
+    };
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < k; j++)
+        b.quad(m, at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1), [i / n, j / k], [(i + 1) / n, j / k], [(i + 1) / n, (j + 1) / k], [i / n, (j + 1) / k], [0, -1, 0], alpha);
+  }
+  /** A flat ring in x-z from `inner` to `r`, its texture mapped from the middle (a disk seen from above). */
+  function flatRing(b, m, r, inner, alpha = 1, n = 48) {
+    const k = inner / r;
+    for (let i = 0; i < n; i++) {
+      const a0 = (2 * Math.PI * i) / n, a1 = (2 * Math.PI * (i + 1)) / n;
+      const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+      b.quad(m, [c0 * r, 0, s0 * r], [c1 * r, 0, s1 * r], [c1 * inner, 0, s1 * inner], [c0 * inner, 0, s0 * inner],
+        [0.5 + c0 / 2, 0.5 + s0 / 2], [0.5 + c1 / 2, 0.5 + s1 / 2], [0.5 + (c1 * k) / 2, 0.5 + (s1 * k) / 2], [0.5 + (c0 * k) / 2, 0.5 + (s0 * k) / 2], [0, -1, 0], alpha);
+    }
+  }
+  /** A box with one texture square ([u0, v0, u1, v1], 0 to 1) on all six faces. */
+  function box(b, m, [x0, y0, z0, x1, y1, z1], [u0, v0, u1, v1], alpha = 1) {
+    const q = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+    b.quad(m, [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], ...q, [0, 0, -1], alpha);
+    b.quad(m, [x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1], ...q, [0, 0, 1], alpha);
+    b.quad(m, [x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1], ...q, [-1, 0, 0], alpha);
+    b.quad(m, [x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], ...q, [1, 0, 0], alpha);
+    b.quad(m, [x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0], ...q, [0, -1, 0], alpha);
+    b.quad(m, [x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], ...q, [0, 1, 0], alpha);
+  }
+  function sphere(b, m, r, n = 14, k = 9) {
+    const at = (i, j) => {
+      const u = (2 * Math.PI * i) / n, v = (Math.PI * j) / k - Math.PI / 2;
+      return [r * Math.cos(v) * Math.cos(u), r * Math.sin(v), r * Math.cos(v) * Math.sin(u)];
+    };
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < k; j++)
+        b.quad(m, at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1), [0.5, 0.5], [0.5, 0.5], [0.5, 0.5], [0.5, 0.5], [0, -1, 0]);
+  }
+  // The three little worlds of Orbit: size, distance, the tilt of its path, speed (degrees a tick), where it starts.
+  const PLANETS = [[1.3, 7.6, 14, 8, 2.2, 0], [1.0, 6.4, -22, -12, 3.1, 120], [0.7, 8.8, 30, 20, 1.6, 240]];
+  const STARS = 10;
+
+  function head(batches, item, tex, extra, t) {
+    if (!tex || !item) return;
+    const kind = item.kind || item.id;
     if (kind === "halo") {
-      const b = batches.get(tex, 2);
-      const m = chain(FLIP, T(0, -11.6 + Math.sin(t * 0.08) * 0.35, 0));
-      const n = 40, k = 8, r = 4.4, a = 0.55;
-      const at = (i, j) => {
-        const u = (2 * Math.PI * i) / n, v = (2 * Math.PI * j) / k;
-        return [(r + a * Math.cos(v)) * Math.cos(u), a * Math.sin(v), (r + a * Math.cos(v)) * Math.sin(u)];
-      };
-      for (let i = 0; i < n; i++)
-        for (let j = 0; j < k; j++)
-          b.quad(m, at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1), [i / n, j / k], [(i + 1) / n, j / k], [(i + 1) / n, (j + 1) / k], [i / n, (j + 1) / k], [0, -1, 0]);
+      torus(batches.get(tex, 2), chain(FLIP, T(0, -11.6 + Math.sin(t * 0.08) * 0.35, 0)), 4.4, 0.55);
     } else if (kind === "accretion") {
+      flatRing(batches.get(tex, 2), chain(FLIP, T(0, -4.5, 0), RX(deg(18)), RZ(deg(-9)), RY(deg(t * 1.8))), 11, 6.6);
+    } else if (kind === "orbit") {
+      const b = batches.get(tex, 0);
+      PLANETS.forEach(([size, r, tx, tz, speed, phase], i) => {
+        const m = chain(FLIP, T(0, -5, 0), RX(deg(tx)), RZ(deg(tz)), RY(deg(phase + t * speed)), T(r, 0, 0), RY(deg(t * 4)), RX(deg(t * 2.5)));
+        box(b, m, [-size, -size, -size, size, size, size], [(i * 8) / 32, 0, (i * 8 + 8) / 32, 1]);
+      });
+    } else if (kind === "stars") {
       const b = batches.get(tex, 2);
-      const m = chain(FLIP, T(0, -4.5, 0), RX(deg(18)), RZ(deg(-9)), RY(deg(t * 1.8)));
-      const n = 48, r = 11, inner = 0.6 * r, k = inner / r;
-      for (let i = 0; i < n; i++) {
-        const a0 = (2 * Math.PI * i) / n, a1 = (2 * Math.PI * (i + 1)) / n;
-        const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
-        b.quad(m, [c0 * r, 0, s0 * r], [c1 * r, 0, s1 * r], [c1 * inner, 0, s1 * inner], [c0 * inner, 0, s0 * inner],
-          [0.5 + c0 / 2, 0.5 + s0 / 2], [0.5 + c1 / 2, 0.5 + s1 / 2], [0.5 + (c1 * k) / 2, 0.5 + (s1 * k) / 2], [0.5 + (c0 * k) / 2, 0.5 + (s0 * k) / 2], [0, -1, 0]);
+      for (let i = 0; i < STARS; i++) {
+        const size = 1.9 * (0.75 + 0.3 * Math.sin(t * 0.22 + i * 1.9));
+        const m = chain(FLIP, T(0, -9.8 + Math.sin(t * 0.07 + i) * 0.35, 0), RY(deg(t * 1.2 + (i * 360) / STARS)), T(5.4, 0, 0), RY(deg(-t * 1.2 - (i * 360) / STARS)));
+        const tw = 0.7 + 0.3 * Math.sin(t * 0.3 + i * 2.3);
+        b.quad(m, [-size, -size, 0], [size, -size, 0], [size, size, 0], [-size, size, 0], [0, 0], [1, 0], [1, 1], [0, 1], [0, 0, -1], tw);
+        b.quad(m, [0, -size, -size], [0, -size, size], [0, size, size], [0, size, -size], [0, 0], [1, 0], [1, 1], [0, 1], [1, 0, 0], tw);
+      }
+    } else if (kind === "singularity") {
+      const at = chain(FLIP, T(0, -14.2 + Math.sin(t * 0.06) * 0.4, 0));
+      if (extra.core) sphere(batches.get(extra.core, 0), at, 1.7);
+      if (extra.ring) {
+        const rb = batches.get(extra.ring, 2);
+        torus(rb, chain(at, RX(deg(90))), 2.0, 0.16, 1, 32, 6);
+        torus(rb, chain(at, RX(deg(90)), RZ(deg(90))), 2.0, 0.16, 0.55, 32, 6);
+      }
+      flatRing(batches.get(tex, 2), chain(at, RX(deg(24)), RZ(deg(-8)), RY(deg(t * 3))), 6.0, 2.2, 1.7);
+    } else if (kind === "model") {
+      const solid = batches.get(tex, 0), light = batches.get(tex, 2);
+      for (const bx of item.boxes || []) {
+        const [px, py, pz] = bx.p || [0, 0, 0], [rx, ry, rz] = bx.r || [0, 0, 0];
+        const m = chain(FLIP, T(px, py, pz), RZ(deg(rz)), RY(deg(ry)), RX(deg(rx)), T(-px, -py, -pz));
+        box(bx.glow ? light : solid, m, bx.b, bx.uv.map((v) => v / 32), bx.glow ? 0.85 + 0.15 * Math.sin(t * 0.15) : 1);
       }
     }
   }
@@ -238,8 +351,15 @@ const Preview3D = (() => {
       this.buf = gl.createBuffer();
       this.textures = new Map();
       this.look = {};
-      this.flows = opts.flows || {};
-      this.clips = opts.clips || {};
+      const cat = opts.catalog;
+      this.flows = opts.flows || (cat ? Object.fromEntries(cat.cape.filter((c) => c.flow).map((c) => [c.id, c.flow])) : {});
+      this.clips = opts.clips || (cat ? Object.fromEntries(cat.cape.filter((c) => c.clip).map((c) => [c.id, c.clip])) : {});
+      this.heads = cat ? Object.fromEntries((cat.head || []).map((c) => [c.id, c])) : {};
+      this.glowing = new Set(cat ? (cat.wings || []).filter((c) => c.glow).map((c) => c.id) : []);
+      this.rigged = new Set(cat ? (cat.wings || []).filter((c) => c.rig).map((c) => c.id) : []);
+      this.rigs = new Map();
+      this.flying = !!opts.flying;
+      this.base = opts.base || "cosmetics/";
       this.videoUrl = opts.video;
       this.videos = new Map();
       this.slim = false;
@@ -278,6 +398,15 @@ const Preview3D = (() => {
       return null;
     }
 
+    /** A rigged wing's rig, fetched the first time it's needed (null until it's here). */
+    rig(id) {
+      const r = this.rigs.get(id);
+      if (r) return r === "loading" ? null : r;
+      this.rigs.set(id, "loading");
+      fetch(`${this.base}rigs/${id}.json`).then((res) => res.json()).then((j) => { this.rigs.set(id, j); this.onReady?.(); }).catch(() => this.rigs.delete(id));
+      return null;
+    }
+
     set(skin, slim, look) {
       this.skin = skin;
       this.slim = !!slim;
@@ -311,16 +440,19 @@ const Preview3D = (() => {
       const skin = this.texture(this.skin, false);
       if (!skin) return;
       const L = this.look;
-      const tex = (kind, id, smooth = true) => (id ? this.texture(`cosmetics/${kind}/${id}.png`, smooth) : null);
+      const tex = (kind, id, smooth = true) => (id ? this.texture(`${this.base}${kind}/${id}.png`, smooth) : null);
       const groups = new Map();
       const batches = { get: (tx, mode) => { const k = `${mode}|${this.textureKey(tx)}`; if (!groups.has(k)) groups.set(k, new Batch(tx, mode)); return groups.get(k); } };
       player(batches, skin, this.slim, t);
       const clip = this.clips[L.cape];
       const playing = clip ? this.video(clip.video) : null;
-      if (clip) liveCape(batches, tex("cape", L.cape), playing || this.texture(`cosmetics/cape/${L.cape}-face.png`, true), playing ? clip.crop : [0, 0, 1, 1], t);
-      else cape(batches, tex("cape", L.cape), L.cape ? this.texture(`cosmetics/cape/${L.cape}-face.png`, true) : null, this.flows[L.cape], t, (performance.now() - this.started) / 1000);
-      wings(batches, tex("wings", L.wings), t);
-      head(batches, L.head, tex("head", L.head), t);
+      if (clip) liveCape(batches, tex("cape", L.cape), playing || tex("cape", `${L.cape}-face`), playing ? clip.crop : [0, 0, 1, 1], t);
+      else cape(batches, tex("cape", L.cape), L.cape ? tex("cape", `${L.cape}-face`) : null, this.flows[L.cape], t, (performance.now() - this.started) / 1000);
+      if (this.rigged.has(L.wings)) rigWings(batches, this.rig(L.wings), tex("wings", L.wings, false), FLIP, (performance.now() - this.started) / 1000, this.flying);
+      else wings(batches, tex("wings", L.wings, false), this.glowing.has(L.wings) ? tex("wings", `${L.wings}-glow`, false) : null, t);
+      const item = this.heads[L.head] || (L.head ? { id: L.head } : null);
+      const pixel = item && item.kind === "model" || item?.kind === "orbit";
+      head(batches, item, tex("head", L.head, !pixel), item?.kind === "singularity" ? { core: tex("head", `${L.head}-core`), ring: tex("head", `${L.head}-ring`) } : {}, t);
 
       const dist = 96 / this.zoom;
       const view = chain(T(0, 0, -dist), RX(deg(this.pitch)), RY(deg(this.yaw)), T(0, this.target, 0));

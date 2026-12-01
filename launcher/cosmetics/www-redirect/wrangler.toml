@@ -1,0 +1,6 @@
+# Sends www.anti-horizon.com to anti-horizon.com (the site is only on the bare domain). Deploy: npx wrangler deploy
+name = "anti-horizon-www"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = false
+routes = [{ pattern = "www.anti-horizon.com/*", zone_name = "anti-horizon.com" }]

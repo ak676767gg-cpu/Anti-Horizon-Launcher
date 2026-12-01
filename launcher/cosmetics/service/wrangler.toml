@@ -5,16 +5,27 @@
 #                     npx wrangler d1 execute cosmetics --remote --file schema.sql
 #                     a random SECRET:  npx wrangler secret put SECRET
 #                     npx wrangler deploy
+# The store (src/store.js), once:
+#                     npx wrangler d1 execute cosmetics --remote --file schema-store.sql
+#                     npx wrangler secret put STAFF_EMAILS   (staff emails, comma separated)
+#                     npx wrangler secret put STAFF_SETUP    (a random code for making staff accounts)
+#                     optional: npx wrangler secret put STAFF_WEBHOOK   (a Discord webhook for new orders)
 name = "anti-horizon-cosmetics"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 workers_dev = false
 routes = [{ pattern = "cosmetics.anti-horizon.com", custom_domain = true }]
 
+# Public settings. Secrets (SECRET, STAFF_EMAILS, STAFF_SETUP, TURNSTILE_SECRET, STAFF_WEBHOOK) are set with
+# `wrangler secret put`, never written here.
+[vars]
+TURNSTILE_HOSTNAMES = "anti-horizon.com,www.anti-horizon.com"
+GOOGLE_CLIENT_ID = "726307728004-44ig2vo5hp3ce1b5u8glmurhembgq4hf.apps.googleusercontent.com"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "cosmetics"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "7db8857a-2081-42d7-a66c-b402a52853d0"
 
 [observability]
 enabled = false

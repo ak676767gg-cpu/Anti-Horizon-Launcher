@@ -1,0 +1,30 @@
+/* The page building itself (agents.js): each part waits hidden until a crew of gold cursors puts it in. */
+.ah-build [data-build]:not(.b-done){opacity:0}
+.ah-build [data-build].b-place{animation:agent-place .34s cubic-bezier(.16,1,.3,1) both}
+.ah-build [data-build].b-type{animation:agent-type .44s steps(22,end) both}
+@keyframes agent-place{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+/* The reveal runs past the edges so text shadows aren't cut square. */
+@keyframes agent-type{from{opacity:1;clip-path:inset(-40px 100% -40px -40px)}to{opacity:1;clip-path:inset(-40px -40px -40px -40px)}}
+/* The hero's own rise-in gives way to the build, and doesn't play after it either. */
+.ah-built .hero-in>*{animation:none}
+
+.agents{position:fixed;inset:0;z-index:200;overflow:hidden;pointer-events:none;transition:opacity .5s}
+.agents.leaving{opacity:0}
+
+/* A sketch box: dashed gold over a faint blueprint grid, opening from its middle (rounded the same as its border). */
+.agents-box{position:absolute;top:0;left:0;border:1px dashed rgba(216,188,141,.85);border-radius:8px;background:linear-gradient(rgba(216,188,141,.07) 1px,transparent 1px) 0 0/16px 16px,linear-gradient(90deg,rgba(216,188,141,.07) 1px,transparent 1px) 0 0/16px 16px,rgba(216,188,141,.03);box-shadow:inset 0 0 24px rgba(216,188,141,.1);clip-path:inset(50% 50% 50% 50% round 8px);transition:clip-path .3s cubic-bezier(.3,.7,.2,1),opacity .4s}
+.agents-box.open{clip-path:inset(0 round 8px)}
+.agents-box.gone{opacity:0}
+
+.agent{position:absolute;top:0;left:0;will-change:transform}
+.agent svg{display:block;width:18px;height:22px;fill:var(--gold);stroke:#1b1408;stroke-width:1.2;filter:drop-shadow(0 2px 5px rgba(0,0,0,.6));transform-origin:2px 1.5px;transition:transform .16s}
+.agent.tap svg{transform:scale(.8)}
+/* Only a crew's lead says what it's doing. */
+.agent-tag{position:absolute;top:19px;left:13px;padding:2px 9px;border-radius:999px;background:var(--gold);color:#1b1408;font:600 11px/1.4 var(--sans);white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.45);opacity:0;transform:translateY(-3px) scale(.92);transform-origin:0 0;transition:opacity .2s,transform .2s}
+.agent.lead .agent-tag{opacity:1;transform:none}
+
+.agents-hud{position:fixed;left:clamp(14px,3vw,28px);right:clamp(14px,3vw,28px);bottom:clamp(14px,3vw,28px);z-index:201;display:flex;justify-content:flex-end;pointer-events:none;opacity:0;transform:translateY(8px);transition:opacity .3s,transform .3s}
+.agents-hud.on{opacity:1;transform:none}
+.agents-skip{padding:7px 14px;border:1px solid rgba(231,236,229,.3);border-radius:999px;background:rgba(7,14,21,.7);color:var(--soft);font:500 12px var(--sans);cursor:pointer}
+.agents-hud.on .agents-skip{pointer-events:auto}
+.agents-skip:hover{border-color:var(--gold);color:var(--gold)}

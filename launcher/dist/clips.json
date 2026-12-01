@@ -68,5 +68,26 @@
     "file": "ultramassive-black-hole.mp4",
     "size": 1306703,
     "sha256": "634b55e78f97eb5dea27e47bbecb6ba1180be01f27f2873a13df2604f5ef7416"
+  },
+  {
+    "id": "aurora",
+    "name": "Aurora",
+    "file": "aurora.mp4",
+    "size": 1753567,
+    "sha256": "bdd51d4893c90d5221c89bd3b7769ce89f973a56a4b6a9a792ba45b91bbcd95a"
+  },
+  {
+    "id": "storm",
+    "name": "Storm Clouds",
+    "file": "storm.mp4",
+    "size": 877899,
+    "sha256": "0d2bcb03c1b03c55a377575011e1200f2376ccb1a3abc9c20b256361b123a34f"
+  },
+  {
+    "id": "night-sky",
+    "name": "Night Sky",
+    "file": "night-sky.mp4",
+    "size": 1282778,
+    "sha256": "1bf7482baad8bcaad7a43d0000922c69f8a3ee800053bc89dd90c5b2f5cdffaa"
   }
 ]

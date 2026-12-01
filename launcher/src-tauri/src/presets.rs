@@ -46,7 +46,7 @@ pub fn preinstall(inst: &Instance) {
 /// Before a Fabric instance of a supported version (1.21.11, 26.1 to 26.3) starts: it gets the Anti-Horizon client (and the Fabric API the client needs), and
 /// an older client is swapped for the one in this launcher, so a launcher update also updates the client. With
 /// "client in every instance" off in Settings, only instances made from a preset get it. A client the player switched
-/// off, or a copy of their own (a development build), is left alone.
+/// off is left alone; an old copy put in by hand is switched off and replaced (development runs use dev instances).
 pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everywhere: bool) {
     if inst.loader != "fabric" || !client_supports(&inst.version) || !inst.dev.is_empty() {
         return;
@@ -55,16 +55,22 @@ pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everyw
         return;
     }
     let mods = game.join("mods");
-    let names: Vec<String> = std::fs::read_dir(&mods)
+    let files: Vec<String> = std::fs::read_dir(&mods)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|x| x.file_name().to_string_lossy().to_ascii_lowercase())
+        .map(|x| x.file_name().to_string_lossy().to_string())
         .collect();
-    let switched_off = names.iter().any(|n| n == &format!("{CLIENT_FILE}.disabled"));
-    let own_copy = names.iter().any(|n| n.starts_with("anti-horizon-client") && n.as_str() != CLIENT_FILE && !n.ends_with(".disabled"));
-    if switched_off || own_copy {
+    let names: Vec<String> = files.iter().map(|n| n.to_ascii_lowercase()).collect();
+    if names.iter().any(|n| n == &format!("{CLIENT_FILE}.disabled")) {
         return;
+    }
+    // A copy put in by hand (anti-horizon-client-0.1.0.jar and the like) would load instead of this launcher's and never
+    // update, so nobody would see new cosmetics or fixes: it's switched off (renamed .disabled) and replaced.
+    for (file, name) in files.iter().zip(&names) {
+        if name.starts_with("anti-horizon-client") && name.as_str() != CLIENT_FILE && name.ends_with(".jar") {
+            let _ = std::fs::rename(mods.join(file), mods.join(format!("{file}.disabled")));
+        }
     }
     if !names.iter().any(|n| n.starts_with("fabric-api") && n.ends_with(".jar")) {
         progress(app, &inst.id, "Adding Fabric API", 0, 0);

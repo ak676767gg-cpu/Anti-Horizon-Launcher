@@ -6,6 +6,8 @@ which are kept out of the code because of their size:
                                                                       release-other.py adds Mac and Linux)
   client/menu-background-1.ahv                                        from site-assets/
   launcher/clips/*.mp4 and client/clips/*.ahv                         from site-assets/clips (clips/make-clips.py)
+  store/preview3d.js and store/cosmetics/                             the launcher's own 3D preview and cosmetics
+                                                                      pictures (dist/), for the store's try-on
 
 The Mac and Linux downloads stay on GitHub's release page (Linux's are too big for Cloudflare Pages); the site links
 to them, so latest.json has to list them before the site is built.
@@ -18,7 +20,8 @@ import shutil
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(ROOT, "site-out")
-UPDATES = os.path.join(ROOT, "release", "updates")
+# AH_UPDATES: a different updates folder (to republish the site with the launcher that is live now).
+UPDATES = os.environ.get("AH_UPDATES") or os.path.join(ROOT, "release", "updates")
 ASSETS = os.path.join(ROOT, "site-assets")
 
 shutil.rmtree(OUT, ignore_errors=True)
@@ -35,6 +38,11 @@ os.makedirs(os.path.join(OUT, "client", "clips"))
 for f in sorted(os.listdir(os.path.join(ASSETS, "clips"))):
     side = "client" if f.endswith(".ahv") else "launcher"
     shutil.copy2(os.path.join(ASSETS, "clips", f), os.path.join(OUT, side, "clips", f))
+
+# The store tries cosmetics on with the launcher's own 3D preview and pictures, so they always match the launcher.
+DIST = os.path.join(ROOT, "dist")
+shutil.copy2(os.path.join(DIST, "preview3d.js"), os.path.join(OUT, "store", "preview3d.js"))
+shutil.copytree(os.path.join(DIST, "cosmetics"), os.path.join(OUT, "store", "cosmetics"))
 
 latest = json.load(open(os.path.join(UPDATES, "latest.json"), encoding="utf-8"))
 version = latest["version"]
