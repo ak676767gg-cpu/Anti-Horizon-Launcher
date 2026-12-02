@@ -215,7 +215,7 @@ const Preview3D = (() => {
     }
     const out = [];
     rig.bones.forEach(([parent, px, py, pz, rx, ry, rz], i) => {
-      const [d, r, sc] = moved[i];
+      const [r, d, sc] = moved[i]; // per channel kind: 0 turn, 1 move, 2 scale (as the rig file and Rig.java have them)
       const local = chain(T(px + d[0], py + d[1], pz + d[2]), RZ(rz + r[2]), RY(ry + r[1]), RX(rx + r[0]), S(sc[0], sc[1], sc[2]), T(-px, -py, -pz));
       out.push(parent >= 0 ? mul(out[parent], local) : local);
     });
