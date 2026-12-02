@@ -54,6 +54,9 @@ h2{font-size:clamp(1.9rem,5vw,4.4rem);line-height:1.08;margin-right:-.24em}
 .mark{font-size:clamp(1.7rem,7.2vw,6.4rem);line-height:1;letter-spacing:.3em;margin-right:-.3em;text-shadow:0 2px 40px rgba(0,0,0,.6)}
 .line{font-size:clamp(1.02rem,1.6vw,1.32rem);color:var(--bone);max-width:34ch;margin:0 auto;text-shadow:0 1px 14px rgba(0,0,0,.8)}
 .cta{display:flex;flex-wrap:wrap;justify-content:center;gap:14px}
+.news{display:inline-flex;align-items:center;gap:10px;min-height:36px;padding:0 16px 0 5px;border:1px solid rgba(216,188,141,.45);border-radius:999px;background:rgba(7,14,21,.55);color:var(--soft);font-size:.9rem;text-decoration:none;backdrop-filter:blur(8px);transition:border-color .25s,color .25s}
+.news b{padding:5px 11px;border-radius:999px;background:var(--gold);color:#1b1408;font-size:.76rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.news:hover{border-color:var(--gold);color:var(--bone)}
 .hero-foot{position:absolute;left:0;right:0;bottom:0;height:var(--bar);display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;font-size:.86rem;letter-spacing:.06em;color:var(--mute)}
 .hero-foot i{width:3px;height:3px;border-radius:50%;background:var(--mute)}
 
@@ -151,6 +154,7 @@ h2{font-size:clamp(1.9rem,5vw,4.4rem);line-height:1.08;margin-right:-.24em}
   .hero-in{margin-top:12svh;gap:28px}
   .cta{flex-direction:column;align-items:stretch;width:100%;max-width:320px}
   .hero-foot{font-size:.8rem;gap:7px;letter-spacing:0}
+  .news{font-size:.8rem;gap:8px;padding-right:12px}
   .hero-foot .opt,.hero-foot .opt+i{display:none}
   .brand span{letter-spacing:.22em}
 }
