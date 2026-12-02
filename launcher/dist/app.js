@@ -1998,7 +1998,8 @@ const cos = {
   owned: [], store: null,
 };
 const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"]];
-const COS_SETS = { "anti-horizon": "Anti-Horizon", end: "End", sift: "Sift" };
+// Collection names come with the catalog; cos.set picks one per tab.
+const cosSet = {};
 const STORE_URL = "https://anti-horizon.com/store/";
 const COS_ABOUT = {
   angel: "Moon-white wings on a silver frame",
@@ -2023,6 +2024,9 @@ const COS_ABOUT = {
   "sift-blossom": "Cherry-blossom pink on silver",
   "sift-gate": "Dark teal with pink lights, like a gate at night",
   "singers-meadow": "Meadow green with yellow fireflies",
+  snowfall: "Soft white feathers with snow drifting off",
+  evergreen: "Pine branches on a bark frame, dusted with snow",
+  "northern-lights": "Violet and green light that slowly shifts",
   halo: "A glowing white ring above your head",
   accretion: "A black hole's disk, turning around your head",
   orbit: "Three little worlds circling your head",
@@ -2031,6 +2035,9 @@ const COS_ABOUT = {
   horns: "Curved void horns with glowing tips",
   ears: "Fox ears, soft and orange",
   wizard: "A tall starry hat with a glowing tip",
+  antlers: "Antlers on a red band, strung with blinking lights",
+  "frost-crown": "A crown of ice spikes with snow drifting round it",
+  "snow-globe": "A snow globe floating above you, snow falling inside",
 };
 /** Whether this account may wear it: capes always; others if free, unlocked by a goal, or owned. */
 function cosWearable(kind, id) {
@@ -2149,7 +2156,11 @@ function renderCosmetics(keepStage) {
 
   const tabs = h("nav", { class: "glass itabs skin-tabs", "aria-label": "Cosmetics" },
     ...COS_TABS.map(([k, t]) => h("button", { type: "button", "aria-current": String(cos.tab === k), onclick: () => { cos.tab = k; renderCosmetics(true); } }, t)));
-  const items = cos.catalog[cos.tab] || [];
+  const all = cos.catalog[cos.tab] || [];
+  const sets = cos.tab === "cape" ? [] : [...new Set(all.map((c) => c.set).filter(Boolean))];
+  if (cosSet[cos.tab] && !sets.includes(cosSet[cos.tab])) cosSet[cos.tab] = null;
+  const items = all.filter((c) => !cosSet[cos.tab] || c.set === cosSet[cos.tab]);
+  const setName = (id) => (cos.catalog.sets || {})[id] || id;
   const card = (id, name, about, picture) => h("div", { class: (cos.look[cos.tab] || null) === id ? "cos-card is-picked" : "cos-card" },
     h("button", { class: "cos-pick", type: "button", "aria-pressed": String((cos.look[cos.tab] || null) === id), onclick: () => cosPick(cos.tab, id) },
       h("span", { class: `cos-pic cos-pic-${cos.tab}` }, picture, cos.catalog[cos.tab]?.find((c) => c.id === id)?.clip ? h("span", { class: "live-tag" }, "Live") : null, id ? cosTag(cos.tab, id) : null),
@@ -2158,13 +2169,17 @@ function renderCosmetics(keepStage) {
   const picture = (c) => cos.tab === "cape" ? h("img", { src: `cosmetics/cape/${c.id}-face-far.png`, alt: "" })
     : cos.tab === "wings" ? h("img", { src: `cosmetics/thumb/wings-${c.id}.png`, alt: "" })
     : h("img", { src: `cosmetics/thumb/head-${c.id}.png`, alt: "" });
+  const chips = sets.length > 1 ? h("div", { class: "cos-filter", role: "group", "aria-label": "Collections" },
+    [[null, "All", all.length], ...sets.map((id) => [id, setName(id), all.filter((c) => c.set === id).length])].map(([id, label, n]) =>
+      h("button", { type: "button", "aria-pressed": String((cosSet[cos.tab] || null) === id), onclick: () => { cosSet[cos.tab] = id; renderCosmetics(true); } }, label, h("small", {}, String(n))))) : null;
   const grid = h("div", { class: `cos-grid cos-grid-${cos.tab}` },
+    chips,
     card(null, "None", "", h("span", { class: "cos-none", "aria-hidden": "true" }, icon("close"))),
     ...items.flatMap((c, i) => {
-      const card1 = card(c.id, c.name, COS_ABOUT[c.id] || "", picture(c));
-      if (cos.tab !== "wings" || !c.set || c.set === items[i - 1]?.set) return [card1];
+      const card1 = card(c.id, c.name, COS_ABOUT[c.id] || c.about || "", picture(c));
+      if (cos.tab === "cape" || !c.set || c.set === items[i - 1]?.set) return [card1];
       const n = items.filter((x) => x.set === c.set).length;
-      return [h("div", { class: "cos-set" }, h("strong", {}, COS_SETS[c.set] || c.set), h("small", {}, `${n} wings`)), card1];
+      return [h("div", { class: "cos-set" }, h("strong", {}, setName(c.set)), h("small", {}, `${n} ${cos.tab === "head" ? "hats" : "wings"}`)), card1];
     }));
   const note = h("p", { class: "cos-note" }, cos.tab === "cape"
     ? "Free. Seen by everyone who plays with the Anti-Horizon client, on any server."

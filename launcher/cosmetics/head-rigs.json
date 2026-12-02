@@ -1,0 +1,35 @@
+[
+  {
+    "id": "antlers",
+    "name": "Antlers",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      228,
+      227,
+      230
+    ]
+  },
+  {
+    "id": "frost-crown",
+    "name": "Frost Crown",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      228,
+      227,
+      230
+    ]
+  },
+  {
+    "id": "snow-globe",
+    "name": "Snow Globe",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      228,
+      227,
+      230
+    ]
+  }
+]

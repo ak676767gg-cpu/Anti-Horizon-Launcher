@@ -43,7 +43,10 @@ public final class CosmeticsLayer extends RenderLayer<AvatarRenderState, PlayerM
 			if (Cosmetics.rigged(look.wings())) rigWings(pose, nodes, light, state, look.wings(), d2 < GLOW_SQ);
 			else wings(pose, nodes, light, state, look.wings(), d2 < GLOW_SQ);
 		}
-		if (look.head() != null && d2 < FAR_SQ) head(pose, nodes, light, state, look.head());
+		if (look.head() != null && d2 < FAR_SQ) {
+			if ("rig".equals(Cosmetics.kind(look.head()))) rigHead(pose, nodes, light, state, look.head(), d2 < GLOW_SQ);
+			else head(pose, nodes, light, state, look.head());
+		}
 	}
 
 	// ---------------------------------------------------------------- cape
@@ -278,19 +281,41 @@ public final class CosmeticsLayer extends RenderLayer<AvatarRenderState, PlayerM
 		getParentModel().body.translateAndRotate(pose);
 		pose.scale(1 / 16f, 1 / 16f, 1 / 16f);
 		if (!s.chestEquipment.isEmpty()) pose.translate(0f, 0f, 1f); // out over a chestplate
-		nodes.submitCustomGeometry(pose, RenderTypes.entityCutout(tex), (p, vc) -> rigQuads(p, vc, rig, bones, frame, light, false));
-		if (near && rig.anyGlow) nodes.submitCustomGeometry(pose, RenderTypes.eyes(tex), (p, vc) -> rigQuads(p, vc, rig, bones, frame, FULL_BRIGHT, true));
+		rigPasses(pose, nodes, rig, bones, frame, tex, light, near);
 		pose.popPose();
 	}
 
-	private static void rigQuads(PoseStack.Pose p, VertexConsumer vc, Rig rig, org.joml.Matrix4f[] bones, int frame, int light, boolean glowing) {
+	/** A hat made in Blockbench, on the head, playing its idle animation. */
+	private void rigHead(PoseStack pose, SubmitNodeCollector nodes, int light, AvatarRenderState s, String id, boolean near) {
+		Rig rig = Rig.of("head/" + id);
+		if (rig == null) return;
+		org.joml.Matrix4f[] bones = rig.pose("idle", s.ageInTicks / 20f);
+		int frame = rig.frames > 1 ? (int) (s.ageInTicks / rig.frametime) % rig.frames : 0;
+		pose.pushPose();
+		getParentModel().head.translateAndRotate(pose);
+		pose.scale(1 / 16f, 1 / 16f, 1 / 16f);
+		rigPasses(pose, nodes, rig, bones, frame, Cosmetics.texture("head", id), light, near);
+		pose.popPose();
+	}
+
+	/** Solid faces, then see-through ones blended over them, then (close by) the glowing sparkles. */
+	private static void rigPasses(PoseStack pose, SubmitNodeCollector nodes, Rig rig, org.joml.Matrix4f[] bones, int frame, Identifier tex, int light, boolean near) {
+		nodes.submitCustomGeometry(pose, RenderTypes.entityCutout(tex), (p, vc) -> rigQuads(p, vc, rig, bones, frame, light, PASS_SOLID));
+		if (rig.anyClear) nodes.submitCustomGeometry(pose, RenderTypes.entityTranslucent(tex), (p, vc) -> rigQuads(p, vc, rig, bones, frame, light, PASS_CLEAR));
+		if (near && rig.anyGlow) nodes.submitCustomGeometry(pose, RenderTypes.eyes(tex), (p, vc) -> rigQuads(p, vc, rig, bones, frame, FULL_BRIGHT, PASS_GLOW));
+	}
+
+	private static final int PASS_SOLID = 0, PASS_CLEAR = 1, PASS_GLOW = 2;
+
+	private static void rigQuads(PoseStack.Pose p, VertexConsumer vc, Rig rig, org.joml.Matrix4f[] bones, int frame, int light, int pass) {
 		float[] q = rig.quads;
 		org.joml.Vector3f a = new org.joml.Vector3f(), n = new org.joml.Vector3f();
 		float[] xyz = new float[12];
 		float fr = rig.frames;
 		for (int i = 0; i < rig.quadCount; i++) {
 			int o = i * 24, b = (int) q[o];
-			if (rig.glow[b] != glowing) continue;
+			boolean glow = rig.glow[b];
+			if (pass == PASS_GLOW ? !glow : glow || rig.clear[i] != (pass == PASS_CLEAR)) continue;
 			org.joml.Matrix4f m = bones[b];
 			for (int c = 0; c < 4; c++) {
 				int k = o + 1 + c * 5;
@@ -301,7 +326,9 @@ public final class CosmeticsLayer extends RenderLayer<AvatarRenderState, PlayerM
 			}
 			m.transformDirection(q[o + 21], q[o + 22], q[o + 23], n);
 			n.normalize();
-			for (int side = 0; side < 2; side++) {
+			// Both windings, as the cutout and glow passes cull back faces; the blended pass doesn't cull, and one
+			// winding there keeps glass from being drawn twice over (twice as dark).
+			for (int side = 0; side < (pass == PASS_CLEAR ? 1 : 2); side++) {
 				for (int c = 0; c < 4; c++) {
 					int cc = side == 0 ? c : 3 - c, k = o + 1 + cc * 5;
 					float v = rig.frames > 1 ? (frame + q[k + 4]) / fr : q[k + 4];

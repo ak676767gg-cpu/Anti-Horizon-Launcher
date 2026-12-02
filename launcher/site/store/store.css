@@ -69,6 +69,10 @@ body.store{background:var(--void)}
 .cat-note{color:var(--mute);font-size:.92rem;margin:-4px 0 18px;max-width:62ch}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:16px}
+.set-filter{grid-column:1/-1;margin:0 0 4px}
+.set-filter .chip{min-height:32px;font-size:.84rem}
+.set-filter .chip .n{color:var(--mute);font-size:.76rem}
+.set-filter .chip[aria-pressed="true"] .n{color:var(--gold)}
 .set-head{grid-column:1/-1;display:flex;align-items:baseline;gap:10px;margin-top:14px;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .set-head:first-child{margin-top:0}
 .set-head h3{font:400 .9rem/1.2 var(--title);letter-spacing:.2em;text-transform:uppercase;color:var(--bone)}

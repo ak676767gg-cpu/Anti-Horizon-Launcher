@@ -11,14 +11,17 @@
   const app = $("#app");
   const cat = await catalog();
   const NAME = /^[A-Za-z0-9_]{1,16}$/;
-  const SETS = { "anti-horizon": "Anti-Horizon", end: "End", sift: "Sift" };
+  const SETS = cat.sets || {};
   const st = { tab: "overview", filter: "active", q: "", order: null, player: null, playerQ: "", inbox: "open", poll: 0, dirty: 0 };
   const itemName = (slot, id) => (cat[slot] || []).find((c) => c.id === id)?.name || id;
   const debounce = (fn, ms) => { let t = 0; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // Wings by collection, then hats: how items are grouped everywhere here.
-  const GROUPS = [...Object.entries(SETS).map(([set, title]) => [`Wings · ${title}`, "wings", cat.wings.filter((c) => c.set === set)]),
-    ["Wings", "wings", cat.wings.filter((c) => !SETS[c.set])], ["Hats", "head", cat.head]].filter(([, , list]) => list.length);
+  const GROUPS = ["wings", "head"].flatMap((slot) => {
+    const kind = slot === "head" ? "Hats" : "Wings";
+    return [...Object.entries(SETS).map(([set, title]) => [`${kind} · ${title}`, slot, cat[slot].filter((c) => c.set === set)]),
+      [kind, slot, cat[slot].filter((c) => !SETS[c.set])]];
+  }).filter(([, , list]) => list.length);
 
   async function render() {
     clearInterval(st.poll);

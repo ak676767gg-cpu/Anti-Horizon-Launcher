@@ -13,7 +13,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Wings made in Blockbench, brought in by tools/wings-import.py: bones turning about absolute pivots, quads at their
+ * Wings and hats made in Blockbench, brought in by tools/wings-import.py (a hat's id here is "head/<id>"): bones turning about absolute pivots, quads at their
  * rest places (in the player model's body space: skin pixels, y down, +z behind), and the "idle" and "flap"
  * animations. The launcher's preview3d.js plays the same files the same way.
  */
@@ -25,6 +25,9 @@ final class Rig {
 	final boolean anyGlow;
 	/** Per quad, 24 numbers: its bone, four corners (x, y, z, u, v), its normal. */
 	final float[] quads;
+	/** Per quad, whether its texture is partly see-through (glass): drawn blended, after the solid ones. */
+	final boolean[] clear;
+	final boolean anyClear;
 	final int quadCount, frames, frametime;
 	private final Map<String, Anim> anims = new HashMap<>();
 
@@ -75,6 +78,15 @@ final class Rig {
 			JsonArray q = qs.get(i).getAsJsonArray();
 			for (int k = 0; k < 24; k++) quads[i * 24 + k] = q.get(k).getAsFloat();
 		}
+		clear = new boolean[quadCount];
+		boolean see = false;
+		if (o.has("clear")) {
+			for (JsonElement e : o.getAsJsonArray("clear")) {
+				int i = e.getAsInt();
+				if (i >= 0 && i < quadCount) clear[i] = see = true;
+			}
+		}
+		anyClear = see;
 		for (Map.Entry<String, JsonElement> e : o.getAsJsonObject("anims").entrySet()) {
 			JsonObject a = e.getValue().getAsJsonObject();
 			JsonArray ch = a.getAsJsonArray("ch");

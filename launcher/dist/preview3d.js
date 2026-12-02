@@ -223,18 +223,24 @@ const Preview3D = (() => {
   }
 
   function rigWings(batches, rig, tex, base, seconds, flying) {
+    rigDraw(batches, rig, tex, base, seconds, flying ? "flap" : "idle");
+  }
+
+  /** A Blockbench rig (wings, or a hat) in one of its animations: solid faces, see-through ones (glass), glowing ones. */
+  function rigDraw(batches, rig, tex, base, seconds, anim) {
     if (!rig || !tex) return;
-    const solid = batches.get(tex, 0), light = batches.get(tex, 2);
-    const pose = rigPose(rig, flying ? "flap" : "idle", seconds);
+    const solid = batches.get(tex, 0), clear = batches.get(tex, 1), light = batches.get(tex, 2);
+    const see = rig.clearSet || (rig.clearSet = new Set(rig.clear || []));
+    const pose = rigPose(rig, anim, seconds);
     const frames = rig.frames || 1;
     const frame = frames > 1 ? Math.floor((seconds * 20) / Math.max(1, rig.frametime)) % frames : 0;
     const v = (x) => (frames > 1 ? (frame + x) / frames : x);
-    for (const q of rig.quads) {
+    rig.quads.forEach((q, i) => {
       const bone = q[0], m = mul(base, pose[bone]);
       const glow = rig.bones[bone][7];
-      (glow ? light : solid).quad(m, [q[1], q[2], q[3]], [q[6], q[7], q[8]], [q[11], q[12], q[13]], [q[16], q[17], q[18]],
+      (glow ? light : see.has(i) ? clear : solid).quad(m, [q[1], q[2], q[3]], [q[6], q[7], q[8]], [q[11], q[12], q[13]], [q[16], q[17], q[18]],
         [q[4], v(q[5])], [q[9], v(q[10])], [q[14], v(q[15])], [q[19], v(q[20])], [q[21], q[22], q[23]]);
-    }
+    });
   }
 
   // Shapes the head pieces are made of (CosmeticsLayer.java has the same).
@@ -452,7 +458,8 @@ const Preview3D = (() => {
       else wings(batches, tex("wings", L.wings, false), this.glowing.has(L.wings) ? tex("wings", `${L.wings}-glow`, false) : null, t);
       const item = this.heads[L.head] || (L.head ? { id: L.head } : null);
       const pixel = item && item.kind === "model" || item?.kind === "orbit";
-      head(batches, item, tex("head", L.head, !pixel), item?.kind === "singularity" ? { core: tex("head", `${L.head}-core`), ring: tex("head", `${L.head}-ring`) } : {}, t);
+      if (item?.kind === "rig") rigDraw(batches, this.rig(`head/${L.head}`), tex("head", L.head, false), FLIP, (performance.now() - this.started) / 1000, "idle");
+      else head(batches, item, tex("head", L.head, !pixel), item?.kind === "singularity" ? { core: tex("head", `${L.head}-core`), ring: tex("head", `${L.head}-ring`) } : {}, t);
 
       const dist = 96 / this.zoom;
       const view = chain(T(0, 0, -dist), RX(deg(this.pitch)), RY(deg(this.yaw)), T(0, this.target, 0));

@@ -1,14 +1,16 @@
 """
-Imports wings made in Blockbench (.bbmodel, "free" format) into the Anti-Horizon client and launcher.
+Imports wings and hats made in Blockbench (.bbmodel, "free" format) into the Anti-Horizon client and launcher.
 
-Each pack is a folder of wings, one folder per wing holding <name>_wings.bbmodel and <name>_wings_texture.png (and,
-for an animated texture, its .png.mcmeta). For each wing this writes:
+Each pack is a folder of wings (<set>_wings) or hats (<set>_hats), one folder per piece holding its .bbmodel and
+<name>[_wings]_texture.png (and, for an animated texture, its .png.mcmeta). For each piece this writes:
 
   textures/cosmetics/wings/<id>.png          its texture (an animated one stays a strip of square frames)
-  cosmetics/rigs/<id>.json                    its rig: bones, quads and its "idle" and "flap" animations
+  cosmetics/rigs/<id>.json                    its rig: bones, quads and its "idle" (and "flap") animations
+  (hats: textures/cosmetics/head/<id>.png and cosmetics/rigs/head/<id>.json)
 
-in the client's resources and the launcher's dist/, and a list of them (cosmetics/wing-rigs.json) that
-cosmetics-art.py puts in the catalog.
+in the client's resources and the launcher's dist/, and lists of them (cosmetics/wing-rigs.json, head-rigs.json)
+that cosmetics-art.py puts in the catalog. Hats are built on Blockbench's player head; wings on its body. Both
+share the neck as their origin, so one conversion serves both, drawn with the head's or the body's turn.
 
 The rig is in the space the client draws wings in: the player model's body (1 unit = 1 skin pixel, y down, x to the
 player's left, +z behind), with Blockbench's (y up from the feet, x to the player's right) turned into it:
@@ -29,14 +31,37 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(os.path.dirname(ROOT), "anti-horizon")
 CLIENT_ASSETS = os.path.join(ROOT, "src", "main", "resources", "assets", "antihorizon")
-LIST = os.path.join(LAUNCHER, "cosmetics", "wing-rigs.json")
+LISTS = {"wings": os.path.join(LAUNCHER, "cosmetics", "wing-rigs.json"), "head": os.path.join(LAUNCHER, "cosmetics", "head-rigs.json")}
 
 # Which collection each pack is, and how its wings are named.
-SETS = {"anti_horizon_wings": "anti-horizon", "end_wings": "end", "sift_wings": "sift"}
+SETS = {"anti_horizon_wings": "anti-horizon", "end_wings": "end", "sift_wings": "sift", "winter_wings": "winter",
+        "winter_hats": "winter"}
 NAMES = {
     "horizon": "Event Horizon Wings", "endstone": "End Stone Wings", "singers_meadow": "Singer's Meadow Wings",
-    "sift_blossom": "Sift Blossom Wings", "sift_gate": "Sift Gate Wings",
+    "sift_blossom": "Sift Blossom Wings", "sift_gate": "Sift Gate Wings", "tnt": "TNT Wings",
+    "anti_horizon": "Anti-Horizon Wings",
 }
+
+
+def tint(img, frames):
+    """The colour a piece's card glows: its first frame's opaque pixels, the vivid ones counting most."""
+    first = img.crop((0, 0, img.width, img.height // max(1, frames))).convert("RGB")
+    alpha = img.crop((0, 0, img.width, img.height // max(1, frames))).getchannel("A")
+    total, acc = 0.0, [0.0, 0.0, 0.0]
+    for (r, g, b), a in zip(first.getdata(), alpha.getdata()):
+        if a < 200:
+            continue
+        hi, lo = max(r, g, b), min(r, g, b)
+        w = 0.15 + (hi - lo) / 255 * (hi / 255)  # saturation x brightness, with a floor so greys still count
+        total += w
+        for k, c in enumerate((r, g, b)):
+            acc[k] += c * w
+    if not total:
+        return [216, 188, 141]
+    c = [v / total for v in acc]
+    # Lifted toward its brightest channel so a glow never reads as mud.
+    top = max(c) or 1
+    return [round(min(255, v * (230 / top))) for v in c]
 
 
 def num(v):
@@ -101,10 +126,34 @@ def simplify(times, values, tol):
     return [times[i] for i in keep], [values[i] for i in keep]
 
 
+def interpolate(img, frames, frametime, limit=8192):
+    """Minecraft fades between an animated texture's frames when its .mcmeta says "interpolate"; the client and the
+    launcher step from frame to frame, so the fades are baked in: k blends per frame (k divides frametime, and the
+    strip stays within limit pixels, which every graphics card takes), each shown frametime / k ticks."""
+    h = img.height // frames
+    k = max((d for d in range(1, frametime + 1) if frametime % d == 0 and frames * d * h <= limit), default=1)
+    if k == 1:
+        return img, frames, frametime
+    src = [img.crop((0, i * h, img.width, (i + 1) * h)) for i in range(frames)]
+    out = Image.new("RGBA", (img.width, h * frames * k))
+    for i in range(frames):
+        a, b = src[i], src[(i + 1) % frames]
+        for j in range(k):
+            out.paste(Image.blend(a, b, j / k), (0, (i * k + j) * h))
+    return out, frames * k, frametime // k
+
+
+def first(folder, names):
+    for n in names:
+        if os.path.exists(os.path.join(folder, n)):
+            return os.path.join(folder, n)
+    sys.exit(f"{folder}: none of {names}")
+
+
 def convert(folder, set_id):
     base = os.path.basename(folder)
-    model = json.load(open(os.path.join(folder, f"{base}_wings.bbmodel"), encoding="utf-8"))
-    tex_path = os.path.join(folder, f"{base}_wings_texture.png")
+    model = json.load(open(first(folder, [f"{base}_wings.bbmodel", f"{base}_hat.bbmodel", f"{base}.bbmodel"]), encoding="utf-8"))
+    tex_path = first(folder, [f"{base}_wings_texture.png", f"{base}_hat_texture.png", f"{base}_texture.png"])
     res_w, res_h = model["resolution"]["width"], model["resolution"]["height"]
     img = Image.open(tex_path).convert("RGBA")
     frames, frametime = 1, 0
@@ -113,6 +162,8 @@ def convert(folder, set_id):
         anim = json.load(open(meta, encoding="utf-8")).get("animation", {})
         frames = max(1, img.height // (img.width * res_h // res_w))
         frametime = int(anim.get("frametime", 1))
+        if anim.get("interpolate") and frames > 1:
+            img, frames, frametime = interpolate(img, frames, frametime)
 
     # Bones from the outliner (groups), in order, each knowing its parent.
     bones, by_uuid, element_bone = [], {}, {}
@@ -198,8 +249,26 @@ def convert(folder, set_id):
                 channels.append([bone, kind, 1 if smooth else 0, flat])
         anims[an["name"]] = {"len": length, "loop": an.get("loop", "loop") == "loop", "ch": channels}
 
+    fh = img.height / frames
+    px = img.load()
+
+    def see_through(q):
+        us = [q[1 + c * 5 + 3] for c in range(4)]
+        vs = [q[1 + c * 5 + 4] for c in range(4)]
+        x0, x1 = int(min(us) * img.width), max(int(min(us) * img.width) + 1, int(round(max(us) * img.width)))
+        y0, y1 = int(min(vs) * fh), max(int(min(vs) * fh) + 1, int(round(max(vs) * fh)))
+        for f in range(frames):
+            for y in range(int(f * fh) + y0, min(int(f * fh) + y1, img.height)):
+                for x in range(x0, min(x1, img.width)):
+                    if 0 < px[x, y][3] < 255:
+                        return True
+        return False
+
+    clear = [i for i, q in enumerate(quads) if not bones[q[0]][7] and see_through(q)]
     rig = {"tex": [img.width, img.height], "frames": frames, "frametime": frametime,
            "bones": [b[:8] for b in bones], "quads": quads, "anims": anims}
+    if clear:
+        rig["clear"] = clear
     return rig, img
 
 
@@ -207,9 +276,11 @@ def main():
     packs = sys.argv[1:]
     if not packs:
         sys.exit(__doc__)
-    listed = []
+    listed = {}
     for pack in packs:
-        set_id = SETS.get(os.path.basename(pack.rstrip("/\\")), os.path.basename(pack))
+        pack_name = os.path.basename(pack.rstrip("/\\"))
+        kind = "head" if pack_name.endswith("_hats") else "wings"
+        set_id = SETS.get(pack_name, pack_name.rsplit("_", 1)[0].replace("_", "-"))
         for name in sorted(os.listdir(pack)):
             folder = os.path.join(pack, name)
             if not os.path.isdir(folder):
@@ -218,17 +289,22 @@ def main():
             rig, img = convert(folder, set_id)
             text = json.dumps(rig, separators=(",", ":"))
             for base in (CLIENT_ASSETS, os.path.join(LAUNCHER, "dist")):
-                tex_dir = os.path.join(base, "textures", "cosmetics", "wings") if base == CLIENT_ASSETS else os.path.join(base, "cosmetics", "wings")
-                rig_dir = os.path.join(base, "cosmetics", "rigs") if base == CLIENT_ASSETS else os.path.join(base, "cosmetics", "rigs")
+                tex_dir = os.path.join(base, "textures", "cosmetics", kind) if base == CLIENT_ASSETS else os.path.join(base, "cosmetics", kind)
+                rig_dir = os.path.join(base, "cosmetics", "rigs", *(["head"] if kind == "head" else []))
                 os.makedirs(tex_dir, exist_ok=True)
                 os.makedirs(rig_dir, exist_ok=True)
                 img.save(os.path.join(tex_dir, f"{wid}.png"), optimize=True)
                 open(os.path.join(rig_dir, f"{wid}.json"), "w", encoding="utf-8", newline="\n").write(text)
-            listed.append({"id": wid, "name": NAMES.get(name, name.replace("_", " ").title() + " Wings"), "set": set_id, "rig": True})
-            print(f"  {wid:16} {len(rig['bones']):3} bones {len(rig['quads']):4} quads  anims {sorted(rig['anims'])}  {len(text) // 1024} KB" + (f"  {rig['frames']} frames" if rig["frames"] > 1 else ""))
-    os.makedirs(os.path.dirname(LIST), exist_ok=True)
-    open(LIST, "w", encoding="utf-8", newline="\n").write(json.dumps(listed, indent=2) + "\n")
-    print(f"{len(listed)} wings imported; run cosmetics-art.py next")
+            title = name.replace("_", " ").title() + (" Wings" if kind == "wings" else "")
+            listed.setdefault(kind, []).append({"id": wid, "name": NAMES.get(name, title), "set": set_id, "rig": True, "tint": tint(img, rig["frames"])})
+            print(f"  {kind:5} {wid:16} {len(rig['bones']):3} bones {len(rig['quads']):4} quads  anims {sorted(rig['anims'])}  {len(text) // 1024} KB"
+                  + (f"  {rig['frames']} frames" if rig["frames"] > 1 else "") + (f"  {len(rig['clear'])} see-through" if rig.get("clear") else ""))
+    # Only the lists of the kinds given are rewritten (give every pack of a kind at once).
+    for kind, items in listed.items():
+        os.makedirs(os.path.dirname(LISTS[kind]), exist_ok=True)
+        open(LISTS[kind], "w", encoding="utf-8", newline="\n").write(json.dumps(items, indent=2) + "\n")
+        print(f"{len(items)} {kind} imported")
+    print("run cosmetics-art.py next")
 
 
 if __name__ == "__main__":

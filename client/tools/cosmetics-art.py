@@ -32,6 +32,14 @@ CATALOG = os.path.join(LAUNCHER, "cosmetics", "catalog.json")
 CLIP_CAPES = os.path.join(LAUNCHER, "cosmetics", "clip-capes.json")
 # Wings made in Blockbench and brought in by wings-import.py: their own textures and rigs, not drawn here.
 WING_RIGS = os.path.join(LAUNCHER, "cosmetics", "wing-rigs.json")
+HEAD_RIGS = os.path.join(LAUNCHER, "cosmetics", "head-rigs.json")
+ABOUT = os.path.join(LAUNCHER, "cosmetics", "about.json")  # store descriptions for Blockbench pieces
+# Each collection's name as the store and launcher show it. ("minecraft" shows as Classic: Mojang's brand rules don't
+# allow Minecraft as a product's name.)
+SET_NAMES = {"anti-horizon": "Anti-Horizon", "premium": "Premium", "winter": "Winter", "end": "End", "sift": "Sift",
+             "fantasy": "Fantasy", "sky": "Sky", "elements": "Elements", "nether": "Nether", "ocean": "Ocean",
+             "biomes": "Biomes", "spring": "Spring", "seasons": "Seasons", "halloween": "Halloween", "food": "Food",
+             "mobs": "Mobs", "minecraft": "Classic", "blocks": "Blocks", "tech": "Tech"}
 
 GOLD = (216, 188, 141)
 GOLD_DEEP = (138, 106, 58)
@@ -327,6 +335,9 @@ def main():
         flows[cid] = cape(cid, bg, centre, frac, tilt, ratio, spin)
     rigs = json.load(open(WING_RIGS, encoding="utf-8")) if os.path.exists(WING_RIGS) else []
     rigged = {r["id"] for r in rigs}
+    head_rigs = json.load(open(HEAD_RIGS, encoding="utf-8")) if os.path.exists(HEAD_RIGS) else []
+    about = json.load(open(ABOUT, encoding="utf-8")) if os.path.exists(ABOUT) else {}
+    more = lambda r: {**({"tint": r["tint"]} if "tint" in r else {}), **({"about": about[r["id"]]} if r["id"] in about else {})}
     for wid, _ in WINGS:
         if wid in rigged:
             # A rig has its own texture; the old glow layer goes.
@@ -362,8 +373,11 @@ def main():
         "version": 1,
         "cape": [{"id": c[0], "name": c[1], "flow": flows[c[0]]} for c in CAPES] + clips,
         "wings": [{"id": w[0], "name": w[1], **({"glow": True} if w[0] in GLOWING else {})} for w in WINGS if w[0] not in rigged]
-                 + [{"id": r["id"], "name": r["name"], "set": r["set"], "rig": True} for r in rigs],
-        "head": [{"id": h[0], "name": h[1], "kind": h[2], **({"boxes": models[h[0]]} if h[0] in models else {})} for h in HEAD],
+                 + [{"id": r["id"], "name": r["name"], "set": r["set"], "rig": True, **more(r)} for r in rigs],
+        # The hats drawn here are the Anti-Horizon collection; Blockbench hats (wings-import.py) are drawn from rigs.
+        "head": [{"id": h[0], "name": h[1], "kind": h[2], "set": "anti-horizon", **({"boxes": models[h[0]]} if h[0] in models else {})} for h in HEAD]
+                + [{"id": r["id"], "name": r["name"], "kind": "rig", "set": r["set"], "rig": True, **more(r)} for r in head_rigs],
+        "sets": SET_NAMES,
     }
     os.makedirs(os.path.dirname(CATALOG), exist_ok=True)
     text = json.dumps(catalog, indent=2) + "\n"

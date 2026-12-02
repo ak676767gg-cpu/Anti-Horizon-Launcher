@@ -3,132 +3,1507 @@
     "id": "angel",
     "name": "Angel Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      210,
+      217,
+      230
+    ]
   },
   {
     "id": "aurora",
     "name": "Aurora Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      133,
+      198,
+      230
+    ]
   },
   {
     "id": "autumn",
     "name": "Autumn Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      105,
+      46
+    ]
   },
   {
     "id": "drake",
     "name": "Drake Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      96,
+      48
+    ]
   },
   {
     "id": "frost",
     "name": "Frost Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      163,
+      196,
+      230
+    ]
   },
   {
     "id": "gold",
     "name": "Gold Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      175,
+      72
+    ]
   },
   {
     "id": "horizon",
     "name": "Event Horizon Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      206,
+      160
+    ]
   },
   {
     "id": "nebula",
     "name": "Nebula Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      189,
+      108,
+      230
+    ]
   },
   {
     "id": "phoenix",
     "name": "Phoenix Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      142,
+      52
+    ]
   },
   {
     "id": "void",
     "name": "Void Wings",
     "set": "anti-horizon",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      211,
+      227
+    ]
+  },
+  {
+    "id": "anti-horizon",
+    "name": "Anti-Horizon Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      230,
+      190,
+      110
+    ]
+  },
+  {
+    "id": "golden-hour",
+    "name": "Golden Hour Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      230,
+      185,
+      87
+    ]
+  },
+  {
+    "id": "kaleidoscope",
+    "name": "Kaleidoscope Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      230,
+      198,
+      202
+    ]
+  },
+  {
+    "id": "liquid-chrome",
+    "name": "Liquid Chrome Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      216,
+      219,
+      230
+    ]
+  },
+  {
+    "id": "prism",
+    "name": "Prism Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      230,
+      228,
+      219
+    ]
+  },
+  {
+    "id": "supernova",
+    "name": "Supernova Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      200,
+      163,
+      230
+    ]
+  },
+  {
+    "id": "void-rift",
+    "name": "Void Rift Wings",
+    "set": "premium",
+    "rig": true,
+    "tint": [
+      165,
+      101,
+      230
+    ]
+  },
+  {
+    "id": "arctic-fox",
+    "name": "Arctic Fox Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      218,
+      221,
+      230
+    ]
+  },
+  {
+    "id": "blizzard",
+    "name": "Blizzard Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      211,
+      219,
+      230
+    ]
+  },
+  {
+    "id": "candy-cane",
+    "name": "Candy Cane Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      76,
+      96
+    ]
+  },
+  {
+    "id": "evergreen",
+    "name": "Evergreen Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      149,
+      230,
+      162
+    ]
+  },
+  {
+    "id": "festive-lights",
+    "name": "Festive Lights Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      192,
+      230,
+      174
+    ]
+  },
+  {
+    "id": "fireside",
+    "name": "Fireside Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      126,
+      42
+    ]
+  },
+  {
+    "id": "frost-dragon",
+    "name": "Frost Dragon Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      139,
+      188,
+      230
+    ]
+  },
+  {
+    "id": "frostbite",
+    "name": "Frostbite Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      111,
+      148,
+      230
+    ]
+  },
+  {
+    "id": "frozen-night",
+    "name": "Frozen Night Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      173,
+      185,
+      230
+    ]
+  },
+  {
+    "id": "gingerbread",
+    "name": "Gingerbread Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      167,
+      105
+    ]
+  },
+  {
+    "id": "glacier",
+    "name": "Glacier Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      128,
+      185,
+      230
+    ]
+  },
+  {
+    "id": "holly",
+    "name": "Holly Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      149,
+      112
+    ]
+  },
+  {
+    "id": "hot-cocoa",
+    "name": "Hot Cocoa Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      178,
+      146
+    ]
+  },
+  {
+    "id": "icicle",
+    "name": "Icicle Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      189,
+      212,
+      230
+    ]
+  },
+  {
+    "id": "knitted",
+    "name": "Knitted Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      129,
+      131
+    ]
+  },
+  {
+    "id": "moonlit-frost",
+    "name": "Moonlit Frost Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      215,
+      219,
+      230
+    ]
+  },
+  {
+    "id": "northern-lights",
+    "name": "Northern Lights Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      130,
+      188,
+      230
+    ]
+  },
+  {
+    "id": "penguin",
+    "name": "Penguin Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      206,
+      212,
+      230
+    ]
+  },
+  {
+    "id": "polar-dawn",
+    "name": "Polar Dawn Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      188,
+      209
+    ]
+  },
+  {
+    "id": "snowfall",
+    "name": "Snowfall Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      204,
+      216,
+      230
+    ]
+  },
+  {
+    "id": "snowflake",
+    "name": "Snowflake Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      136,
+      166,
+      230
+    ]
+  },
+  {
+    "id": "snowy-owl",
+    "name": "Snowy Owl Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      230,
+      224,
+      215
+    ]
+  },
+  {
+    "id": "wreath",
+    "name": "Wreath Wings",
+    "set": "winter",
+    "rig": true,
+    "tint": [
+      192,
+      230,
+      140
+    ]
   },
   {
     "id": "amethyst",
     "name": "Amethyst Wings",
     "set": "end",
-    "rig": true
+    "rig": true,
+    "tint": [
+      178,
+      116,
+      230
+    ]
   },
   {
     "id": "dragon",
     "name": "Dragon Wings",
     "set": "end",
-    "rig": true
+    "rig": true,
+    "tint": [
+      216,
+      118,
+      230
+    ]
   },
   {
     "id": "endstone",
     "name": "End Stone Wings",
     "set": "end",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      227,
+      189
+    ]
   },
   {
     "id": "pearl",
     "name": "Pearl Wings",
     "set": "end",
-    "rig": true
+    "rig": true,
+    "tint": [
+      124,
+      225,
+      230
+    ]
   },
   {
     "id": "purpur",
     "name": "Purpur Wings",
     "set": "end",
-    "rig": true
+    "rig": true,
+    "tint": [
+      204,
+      133,
+      230
+    ]
   },
   {
     "id": "shulker",
     "name": "Shulker Wings",
     "set": "end",
-    "rig": true
+    "rig": true,
+    "tint": [
+      210,
+      153,
+      230
+    ]
   },
   {
     "id": "blub",
     "name": "Blub Wings",
     "set": "sift",
-    "rig": true
+    "rig": true,
+    "tint": [
+      141,
+      186,
+      230
+    ]
   },
   {
     "id": "carapace",
     "name": "Carapace Wings",
     "set": "sift",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      210,
+      173
+    ]
   },
   {
     "id": "ichor",
     "name": "Ichor Wings",
     "set": "sift",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      189,
+      161
+    ]
   },
   {
     "id": "sift-blossom",
     "name": "Sift Blossom Wings",
     "set": "sift",
-    "rig": true
+    "rig": true,
+    "tint": [
+      230,
+      155,
+      191
+    ]
   },
   {
     "id": "sift-gate",
     "name": "Sift Gate Wings",
     "set": "sift",
-    "rig": true
+    "rig": true,
+    "tint": [
+      126,
+      209,
+      230
+    ]
   },
   {
     "id": "singers-meadow",
     "name": "Singer's Meadow Wings",
     "set": "sift",
-    "rig": true
+    "rig": true,
+    "tint": [
+      161,
+      230,
+      197
+    ]
+  },
+  {
+    "id": "angel-light",
+    "name": "Angel Light Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      230,
+      218,
+      182
+    ]
+  },
+  {
+    "id": "demon",
+    "name": "Demon Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      230,
+      81,
+      39
+    ]
+  },
+  {
+    "id": "dragon-gold",
+    "name": "Dragon Gold Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      230,
+      184,
+      89
+    ]
+  },
+  {
+    "id": "fairy",
+    "name": "Fairy Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      230,
+      218,
+      224
+    ]
+  },
+  {
+    "id": "phoenix-rebirth",
+    "name": "Phoenix Rebirth Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      230,
+      180,
+      127
+    ]
+  },
+  {
+    "id": "shadow",
+    "name": "Shadow Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      152,
+      86,
+      230
+    ]
+  },
+  {
+    "id": "unicorn",
+    "name": "Unicorn Wings",
+    "set": "fantasy",
+    "rig": true,
+    "tint": [
+      224,
+      219,
+      230
+    ]
+  },
+  {
+    "id": "comet",
+    "name": "Comet Wings",
+    "set": "sky",
+    "rig": true,
+    "tint": [
+      124,
+      153,
+      230
+    ]
+  },
+  {
+    "id": "galaxy",
+    "name": "Galaxy Wings",
+    "set": "sky",
+    "rig": true,
+    "tint": [
+      167,
+      139,
+      230
+    ]
+  },
+  {
+    "id": "moon",
+    "name": "Moon Wings",
+    "set": "sky",
+    "rig": true,
+    "tint": [
+      215,
+      218,
+      230
+    ]
+  },
+  {
+    "id": "storm-cloud",
+    "name": "Storm Cloud Wings",
+    "set": "sky",
+    "rig": true,
+    "tint": [
+      179,
+      198,
+      230
+    ]
+  },
+  {
+    "id": "sunset",
+    "name": "Sunset Wings",
+    "set": "sky",
+    "rig": true,
+    "tint": [
+      230,
+      130,
+      120
+    ]
+  },
+  {
+    "id": "crystal-cave",
+    "name": "Crystal Cave Wings",
+    "set": "elements",
+    "rig": true,
+    "tint": [
+      194,
+      155,
+      230
+    ]
+  },
+  {
+    "id": "lava-flow",
+    "name": "Lava Flow Wings",
+    "set": "elements",
+    "rig": true,
+    "tint": [
+      230,
+      112,
+      43
+    ]
+  },
+  {
+    "id": "thunder",
+    "name": "Thunder Wings",
+    "set": "elements",
+    "rig": true,
+    "tint": [
+      230,
+      201,
+      74
+    ]
+  },
+  {
+    "id": "wind",
+    "name": "Wind Wings",
+    "set": "elements",
+    "rig": true,
+    "tint": [
+      199,
+      230,
+      206
+    ]
+  },
+  {
+    "id": "blaze",
+    "name": "Blaze Wings",
+    "set": "nether",
+    "rig": true,
+    "tint": [
+      230,
+      171,
+      58
+    ]
+  },
+  {
+    "id": "crimson",
+    "name": "Crimson Wings",
+    "set": "nether",
+    "rig": true,
+    "tint": [
+      230,
+      55,
+      51
+    ]
+  },
+  {
+    "id": "magma",
+    "name": "Magma Wings",
+    "set": "nether",
+    "rig": true,
+    "tint": [
+      230,
+      120,
+      48
+    ]
+  },
+  {
+    "id": "soul-fire",
+    "name": "Soul Fire Wings",
+    "set": "nether",
+    "rig": true,
+    "tint": [
+      89,
+      184,
+      230
+    ]
+  },
+  {
+    "id": "warped",
+    "name": "Warped Wings",
+    "set": "nether",
+    "rig": true,
+    "tint": [
+      124,
+      230,
+      222
+    ]
+  },
+  {
+    "id": "wither",
+    "name": "Wither Wings",
+    "set": "nether",
+    "rig": true,
+    "tint": [
+      209,
+      209,
+      230
+    ]
+  },
+  {
+    "id": "coral",
+    "name": "Coral Wings",
+    "set": "ocean",
+    "rig": true,
+    "tint": [
+      230,
+      134,
+      138
+    ]
+  },
+  {
+    "id": "deep-sea",
+    "name": "Deep Sea Wings",
+    "set": "ocean",
+    "rig": true,
+    "tint": [
+      81,
+      196,
+      230
+    ]
+  },
+  {
+    "id": "jellyfish",
+    "name": "Jellyfish Wings",
+    "set": "ocean",
+    "rig": true,
+    "tint": [
+      202,
+      139,
+      230
+    ]
+  },
+  {
+    "id": "kelp",
+    "name": "Kelp Wings",
+    "set": "ocean",
+    "rig": true,
+    "tint": [
+      142,
+      230,
+      132
+    ]
+  },
+  {
+    "id": "prismarine",
+    "name": "Prismarine Wings",
+    "set": "ocean",
+    "rig": true,
+    "tint": [
+      126,
+      230,
+      218
+    ]
+  },
+  {
+    "id": "seashell",
+    "name": "Seashell Wings",
+    "set": "ocean",
+    "rig": true,
+    "tint": [
+      230,
+      211,
+      203
+    ]
+  },
+  {
+    "id": "badlands",
+    "name": "Badlands Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      230,
+      140,
+      88
+    ]
+  },
+  {
+    "id": "desert",
+    "name": "Desert Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      230,
+      208,
+      154
+    ]
+  },
+  {
+    "id": "jungle",
+    "name": "Jungle Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      126,
+      230,
+      85
+    ]
+  },
+  {
+    "id": "lush-cave",
+    "name": "Lush Cave Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      170,
+      230,
+      101
+    ]
+  },
+  {
+    "id": "mangrove",
+    "name": "Mangrove Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      167,
+      230,
+      113
+    ]
+  },
+  {
+    "id": "mushroom-island",
+    "name": "Mushroom Island Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      230,
+      158,
+      195
+    ]
+  },
+  {
+    "id": "savanna",
+    "name": "Savanna Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      230,
+      198,
+      101
+    ]
+  },
+  {
+    "id": "taiga",
+    "name": "Taiga Wings",
+    "set": "biomes",
+    "rig": true,
+    "tint": [
+      194,
+      230,
+      207
+    ]
+  },
+  {
+    "id": "butterfly",
+    "name": "Butterfly Wings",
+    "set": "spring",
+    "rig": true,
+    "tint": [
+      170,
+      219,
+      230
+    ]
+  },
+  {
+    "id": "cherry-blossom",
+    "name": "Cherry Blossom Wings",
+    "set": "spring",
+    "rig": true,
+    "tint": [
+      230,
+      162,
+      186
+    ]
+  },
+  {
+    "id": "honeycomb",
+    "name": "Honeycomb Wings",
+    "set": "spring",
+    "rig": true,
+    "tint": [
+      230,
+      173,
+      53
+    ]
+  },
+  {
+    "id": "meadow",
+    "name": "Meadow Wings",
+    "set": "spring",
+    "rig": true,
+    "tint": [
+      190,
+      230,
+      124
+    ]
+  },
+  {
+    "id": "rainbow",
+    "name": "Rainbow Wings",
+    "set": "spring",
+    "rig": true,
+    "tint": [
+      230,
+      204,
+      216
+    ]
+  },
+  {
+    "id": "sunflower",
+    "name": "Sunflower Wings",
+    "set": "spring",
+    "rig": true,
+    "tint": [
+      230,
+      190,
+      53
+    ]
+  },
+  {
+    "id": "autumn-harvest",
+    "name": "Autumn Harvest Wings",
+    "set": "seasons",
+    "rig": true,
+    "tint": [
+      230,
+      173,
+      77
+    ]
+  },
+  {
+    "id": "easter",
+    "name": "Easter Wings",
+    "set": "seasons",
+    "rig": true,
+    "tint": [
+      229,
+      228,
+      230
+    ]
+  },
+  {
+    "id": "lunar-new-year",
+    "name": "Lunar New Year Wings",
+    "set": "seasons",
+    "rig": true,
+    "tint": [
+      230,
+      68,
+      54
+    ]
+  },
+  {
+    "id": "valentine",
+    "name": "Valentine Wings",
+    "set": "seasons",
+    "rig": true,
+    "tint": [
+      230,
+      85,
+      111
+    ]
+  },
+  {
+    "id": "candy-corn",
+    "name": "Candy Corn Wings",
+    "set": "halloween",
+    "rig": true,
+    "tint": [
+      230,
+      147,
+      43
+    ]
+  },
+  {
+    "id": "ghost",
+    "name": "Ghost Wings",
+    "set": "halloween",
+    "rig": true,
+    "tint": [
+      211,
+      218,
+      230
+    ]
+  },
+  {
+    "id": "haunted-bat",
+    "name": "Haunted Bat Wings",
+    "set": "halloween",
+    "rig": true,
+    "tint": [
+      177,
+      131,
+      230
+    ]
+  },
+  {
+    "id": "pumpkin-vine",
+    "name": "Pumpkin Vine Wings",
+    "set": "halloween",
+    "rig": true,
+    "tint": [
+      230,
+      190,
+      58
+    ]
+  },
+  {
+    "id": "spider-web",
+    "name": "Spider Web Wings",
+    "set": "halloween",
+    "rig": true,
+    "tint": [
+      205,
+      188,
+      230
+    ]
+  },
+  {
+    "id": "bubblegum",
+    "name": "Bubblegum Wings",
+    "set": "food",
+    "rig": true,
+    "tint": [
+      230,
+      138,
+      185
+    ]
+  },
+  {
+    "id": "cookie",
+    "name": "Cookie Wings",
+    "set": "food",
+    "rig": true,
+    "tint": [
+      230,
+      175,
+      106
+    ]
+  },
+  {
+    "id": "ice-cream",
+    "name": "Ice Cream Wings",
+    "set": "food",
+    "rig": true,
+    "tint": [
+      230,
+      175,
+      149
+    ]
+  },
+  {
+    "id": "strawberry",
+    "name": "Strawberry Wings",
+    "set": "food",
+    "rig": true,
+    "tint": [
+      230,
+      93,
+      71
+    ]
+  },
+  {
+    "id": "watermelon",
+    "name": "Watermelon Wings",
+    "set": "food",
+    "rig": true,
+    "tint": [
+      230,
+      133,
+      116
+    ]
+  },
+  {
+    "id": "axolotl",
+    "name": "Axolotl Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      230,
+      158,
+      181
+    ]
+  },
+  {
+    "id": "bee",
+    "name": "Bee Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      230,
+      198,
+      86
+    ]
+  },
+  {
+    "id": "breeze",
+    "name": "Breeze Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      167,
+      217,
+      230
+    ]
+  },
+  {
+    "id": "creeper",
+    "name": "Creeper Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      140,
+      230,
+      105
+    ]
+  },
+  {
+    "id": "enderman",
+    "name": "Enderman Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      181,
+      109,
+      230
+    ]
+  },
+  {
+    "id": "guardian",
+    "name": "Guardian Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      221,
+      230,
+      179
+    ]
+  },
+  {
+    "id": "parrot",
+    "name": "Parrot Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      230,
+      131,
+      79
+    ]
+  },
+  {
+    "id": "strider",
+    "name": "Strider Wings",
+    "set": "mobs",
+    "rig": true,
+    "tint": [
+      230,
+      84,
+      61
+    ]
+  },
+  {
+    "id": "allay",
+    "name": "Allay Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      139,
+      200,
+      230
+    ]
+  },
+  {
+    "id": "copper",
+    "name": "Copper Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      230,
+      149,
+      95
+    ]
+  },
+  {
+    "id": "diamond",
+    "name": "Diamond Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      100,
+      217,
+      230
+    ]
+  },
+  {
+    "id": "netherite",
+    "name": "Netherite Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      223,
+      194,
+      230
+    ]
+  },
+  {
+    "id": "phantom",
+    "name": "Phantom Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      182,
+      208,
+      230
+    ]
+  },
+  {
+    "id": "redstone",
+    "name": "Redstone Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      230,
+      68,
+      62
+    ]
+  },
+  {
+    "id": "sculk",
+    "name": "Sculk Wings",
+    "set": "minecraft",
+    "rig": true,
+    "tint": [
+      63,
+      210,
+      230
+    ]
+  },
+  {
+    "id": "beacon",
+    "name": "Beacon Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      143,
+      218,
+      230
+    ]
+  },
+  {
+    "id": "emerald",
+    "name": "Emerald Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      73,
+      230,
+      141
+    ]
+  },
+  {
+    "id": "enchanted-book",
+    "name": "Enchanted Book Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      230,
+      152,
+      182
+    ]
+  },
+  {
+    "id": "glowstone",
+    "name": "Glowstone Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      230,
+      193,
+      94
+    ]
+  },
+  {
+    "id": "gold-block",
+    "name": "Gold Block Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      230,
+      185,
+      61
+    ]
+  },
+  {
+    "id": "mushroom",
+    "name": "Mushroom Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      230,
+      99,
+      93
+    ]
+  },
+  {
+    "id": "obsidian",
+    "name": "Obsidian Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      162,
+      109,
+      230
+    ]
+  },
+  {
+    "id": "tnt",
+    "name": "TNT Wings",
+    "set": "blocks",
+    "rig": true,
+    "tint": [
+      230,
+      72,
+      54
+    ]
+  },
+  {
+    "id": "atom",
+    "name": "Atom Wings",
+    "set": "tech",
+    "rig": true,
+    "tint": [
+      93,
+      143,
+      230
+    ]
+  },
+  {
+    "id": "circuit",
+    "name": "Circuit Wings",
+    "set": "tech",
+    "rig": true,
+    "tint": [
+      156,
+      230,
+      124
+    ]
+  },
+  {
+    "id": "glitch",
+    "name": "Glitch Wings",
+    "set": "tech",
+    "rig": true,
+    "tint": [
+      192,
+      209,
+      230
+    ]
+  },
+  {
+    "id": "hologram",
+    "name": "Hologram Wings",
+    "set": "tech",
+    "rig": true,
+    "tint": [
+      99,
+      185,
+      230
+    ]
+  },
+  {
+    "id": "neon",
+    "name": "Neon Wings",
+    "set": "tech",
+    "rig": true,
+    "tint": [
+      215,
+      102,
+      230
+    ]
+  },
+  {
+    "id": "solar-panel",
+    "name": "Solar Panel Wings",
+    "set": "tech",
+    "rig": true,
+    "tint": [
+      188,
+      200,
+      230
+    ]
   }
 ]
