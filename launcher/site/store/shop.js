@@ -82,7 +82,10 @@
   // ---------------------------------------------------------------- the catalog
   const owned = (slot, id) => !!state.me?.owned?.some((o) => o.slot === slot && o.id === id);
   const statusOf = (slot, id) => (slot === "cape" ? { status: "free" } : state.shop?.items[slot]?.find((x) => x.id === id) || { status: "paid" });
-  const SETS = { "anti-horizon": "Anti-Horizon", end: "End", sift: "Sift" };
+  // Collection names come with the catalog; a collection can be picked to see only its pieces.
+  const SETS = catalog.sets || {};
+  const pickSet = {};
+  const tintGlow = (c) => (c.tint ? `rgba(${c.tint.join(",")},.3)` : "rgba(216,188,141,.22)");
   const goalName = (gid) => state.shop?.goals.find((g) => g.id === gid)?.title || "a community goal";
   const NOTES = {
     wings: "Wings that rest on your back and sway as you move, then beat hard when you glide. Wearing an elytra? The wings take its place.",
@@ -95,7 +98,7 @@
     const st = statusOf(slot, id);
     if (st.status === "free") return h("span", { class: "badge free" }, "Free");
     if (st.status === "goal") return st.reached ? h("span", { class: "badge free" }, "Free · unlocked") : h("span", { class: "badge goal" }, "Goal");
-    if (st.status === "paid") return h("span", { class: "badge price" }, money(st.price));
+    if (st.status === "paid") return st.price ? h("span", { class: "badge price" }, money(st.price)) : null;
     return null;
   }
 
@@ -118,24 +121,33 @@
     const slot = state.tab;
     for (const b of document.querySelectorAll(".tabs [data-tab]")) b.setAttribute("aria-selected", String(b.dataset.tab === slot));
     $("#cat-note").textContent = NOTES[slot];
-    const items = (catalog[slot] || []).filter((c) => statusOf(slot, c.id).status !== "hidden" || owned(slot, c.id));
+    const shown = (catalog[slot] || []).filter((c) => statusOf(slot, c.id).status !== "hidden" || owned(slot, c.id));
+    const sets = [...new Set(shown.map((c) => c.set).filter(Boolean))];
+    if (pickSet[slot] && !sets.includes(pickSet[slot])) pickSet[slot] = null;
+    const items = shown.filter((c) => !pickSet[slot] || c.set === pickSet[slot]);
     const cards = items.map((c) => {
       const on = state.look[slot] === c.id;
-      return h("article", { class: on ? "card on" : "card", style: { "--glow": GLOW[c.id] || "rgba(216,188,141,.22)" }, tabindex: "0", role: "button", "aria-pressed": String(on),
+      return h("article", { class: on ? "card on" : "card", style: { "--glow": GLOW[c.id] || tintGlow(c) }, tabindex: "0", role: "button", "aria-pressed": String(on),
         "aria-label": `${c.name}: try it on`, id: `${slot}-${c.id}`,
         onclick: () => pick(slot, c.id), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(slot, c.id); } } },
         h("div", { class: `pic ${slot}` }, h("img", { src: thumb(slot, c.id), alt: "", loading: "lazy" }), c.clip ? h("span", { class: "badge live" }, "Live") : null),
         h("div", { class: "info" },
           h("div", { class: "row" }, h("h3", {}, c.name), badge(slot, c.id)),
-          ABOUT[c.id] ? h("p", {}, ABOUT[c.id]) : null,
+          ABOUT[c.id] || c.about ? h("p", {}, ABOUT[c.id] || c.about) : null,
           h("div", { class: "act" }, action(slot, c.id))));
     });
-    // Wings come in collections: each starts with its name.
+    // Wings and hats come in collections: each starts with its name, and chips at the top pick one.
     const nodes = [];
+    if (slot !== "cape" && sets.length > 1) {
+      const chip = (id, label, n) => h("button", { class: "chip", type: "button", "aria-pressed": String((pickSet[slot] || null) === id),
+        onclick: () => { pickSet[slot] = id; paintGrid(); } }, label, h("span", { class: "n" }, String(n)));
+      nodes.push(h("div", { class: "filters set-filter", role: "group", "aria-label": "Collections" },
+        chip(null, "All", shown.length), sets.map((id) => chip(id, SETS[id] || id, shown.filter((c) => c.set === id).length))));
+    }
     items.forEach((c, i) => {
-      if (slot === "wings" && c.set && c.set !== items[i - 1]?.set) {
+      if (slot !== "cape" && c.set && c.set !== items[i - 1]?.set) {
         const n = items.filter((x) => x.set === c.set).length;
-        nodes.push(h("div", { class: "set-head" }, h("h3", {}, SETS[c.set] || c.set), h("span", {}, `${n} wings`)));
+        nodes.push(h("div", { class: "set-head" }, h("h3", {}, SETS[c.set] || c.set), h("span", {}, `${n} ${slot === "head" ? "hats" : "wings"}`)));
       }
       nodes.push(cards[i]);
     });

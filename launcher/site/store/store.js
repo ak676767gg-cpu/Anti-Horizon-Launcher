@@ -78,6 +78,9 @@ const Store = (() => {
     "sift-blossom": "Cherry-blossom pink on silver",
     "sift-gate": "Dark teal with pink lights, like a gate at night",
     "singers-meadow": "Meadow green with yellow fireflies",
+    snowfall: "Soft white feathers with snow drifting off",
+    evergreen: "Pine branches on a bark frame, dusted with snow",
+    "northern-lights": "Violet and green light that slowly shifts",
     halo: "A glowing white ring above your head",
     accretion: "A black hole's disk, turning around your head",
     orbit: "Three little worlds circling your head",
@@ -86,6 +89,9 @@ const Store = (() => {
     horns: "Curved void horns with glowing tips",
     ears: "Fox ears, soft and orange",
     wizard: "A tall starry hat with a glowing tip",
+    antlers: "Antlers on a red band, strung with blinking lights",
+    "frost-crown": "A crown of ice spikes with snow drifting round it",
+    "snow-globe": "A snow globe floating above you, snow falling inside",
   };
   // The light behind each item's card, from its own colours.
   const GLOW = {
@@ -94,9 +100,11 @@ const Store = (() => {
     phoenix: "rgba(255,130,40,.34)", void: "rgba(90,100,200,.3)", amethyst: "rgba(170,100,230,.32)", dragon: "rgba(200,70,220,.28)",
     endstone: "rgba(225,222,160,.3)", pearl: "rgba(70,200,160,.3)", purpur: "rgba(200,140,200,.3)", shulker: "rgba(160,100,200,.3)",
     blub: "rgba(110,170,240,.32)", carapace: "rgba(210,190,150,.3)", ichor: "rgba(240,120,190,.32)", "sift-blossom": "rgba(240,130,180,.32)",
-    "sift-gate": "rgba(50,170,170,.3)", "singers-meadow": "rgba(110,220,170,.3)", halo: "rgba(240,244,255,.28)", accretion: "rgba(216,188,141,.32)",
+    "sift-gate": "rgba(50,170,170,.3)", "singers-meadow": "rgba(110,220,170,.3)", snowfall: "rgba(225,232,245,.3)", evergreen: "rgba(60,150,90,.3)",
+    "northern-lights": "rgba(80,220,170,.32)", halo: "rgba(240,244,255,.28)", accretion: "rgba(216,188,141,.32)",
     orbit: "rgba(230,140,80,.28)", starlight: "rgba(255,226,150,.3)", singularity: "rgba(216,188,141,.3)", horns: "rgba(170,100,255,.3)",
-    ears: "rgba(240,130,50,.28)", wizard: "rgba(110,120,255,.28)",
+    ears: "rgba(240,130,50,.28)", wizard: "rgba(110,120,255,.28)", antlers: "rgba(220,60,60,.28)",
+    "frost-crown": "rgba(140,200,240,.32)", "snow-globe": "rgba(225,200,120,.28)",
   };
   const SLOT_NAME = { cape: "Cape", wings: "Wings", head: "Hat" };
   let catalogP = null;
