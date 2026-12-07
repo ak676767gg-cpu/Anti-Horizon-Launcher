@@ -48,6 +48,9 @@ const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFracti
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 
 const state = {
+  // Instances getting their game files in the background, and a Play pressed meanwhile ({id, quick}).
+  prefetching: new Set(),
+  playAfter: null,
   // What this build of the launcher can do (CurseForge needs the launcher's own key, built in at release).
   features: { curseforge: false },
   view: "play",
@@ -243,7 +246,7 @@ const bgStill = (id) => (BGS.find((b) => b.id === id)?.clip ? `img/${id}.jpg` : 
 
 function setBackground(view) {
   const bg = $("#bg");
-  const id = backdrops()[view] || "home";
+  const id = backdrops()[view === "new" ? "play" : view] || "home";
   const live = BGS.find((b) => b.id === id)?.clip;
   bg.classList.toggle("home", view === "play");
   bg.classList.toggle("dim", view !== "play");
@@ -265,7 +268,7 @@ function setBackground(view) {
     clipUrl(live).then((src) => {
       if (layer.dataset.bg !== id || !video.isConnected) return;
       video.src = src;
-      video.play().catch(() => {});
+      syncBackground();
     }).catch(() => {});
   }
   layer.classList.add("on");
@@ -274,13 +277,23 @@ function setBackground(view) {
   setTimeout(() => { if (!old.classList.contains("on")) old.querySelector("video")?.pause(); }, 1000);
 }
 
-// Nothing plays while the launcher can't be seen.
-document.addEventListener("visibilitychange", () => {
+// Nothing plays while the launcher can't be seen (hidden, minimised) or while Minecraft is running: the game gets
+// the whole machine. WebView2 keeps a minimised window "visible", so minimising is watched on the window itself.
+let bgMinimised = false;
+function syncBackground() {
+  const rest = document.hidden || bgMinimised || state.instances?.some((i) => i.running);
   for (const v of $$("#bg video")) {
-    if (document.hidden) v.pause();
-    else if (v.closest(".bg-img.on")) v.play().catch(() => {});
+    if (rest) v.pause();
+    else if (v.closest(".bg-img.on") && v.src) v.play().catch(() => {});
   }
-});
+}
+document.addEventListener("visibilitychange", syncBackground);
+{
+  const win = window.__TAURI__.window.getCurrentWindow();
+  const check = () => win.isMinimized().then((m) => { if (m !== bgMinimised) { bgMinimised = m; syncBackground(); } }).catch(() => {});
+  win.onResized(check).catch(() => {});
+  win.onFocusChanged(check).catch(() => {});
+}
 
 // ---------------------------------------------------------------- pages
 
@@ -311,7 +324,7 @@ function show(view) {
   state.view = view;
   setBackground(view);
   for (const b of $$(".nav-item")) {
-    if (b.dataset.view === view) b.setAttribute("aria-current", "page");
+    if (b.dataset.view === (view === "new" ? "play" : view)) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   }
   if (changed) moveLens(true);
@@ -359,7 +372,9 @@ function renderPlay() {
     const main = inst.running
       ? [h("button", { class: "btn btn-xl btn-running", disabled: true }, h("span", { class: "dot" }), "Playing"),
          h("button", { class: "btn btn-line", onclick: () => forceClose(inst) }, icon("close"), "Force close")]
-      : h("button", { class: "btn btn-gold btn-xl", disabled: !!busy, onclick: () => play(inst.id) }, icon("play"), busy ? "Getting ready" : "Play");
+      : state.prefetching.has(inst.id)
+        ? h("button", { class: "btn btn-gold btn-xl", onclick: () => play(inst.id) }, icon("play"), state.playAfter?.id === inst.id ? "Starting soon" : "Play")
+        : h("button", { class: "btn btn-gold btn-xl", disabled: !!busy, onclick: () => play(inst.id) }, icon("play"), busy ? "Getting ready" : "Play");
     hero.replaceChildren(
       h("p", { class: "eyebrow" }, versionLine(inst)),
       h("h1", { class: "title" }, inst.name),
@@ -373,6 +388,8 @@ function renderPlay() {
     );
   }
   renderGrid();
+  loadJump(false);
+  renderFriends();
 }
 
 function renderGrid() {
@@ -408,15 +425,24 @@ function renderGrid() {
   $("#count").textContent = state.instances.length ? String(state.instances.length) : "";
 }
 
-async function play(id) {
+async function play(id, quick) {
   const inst = state.instances.find((i) => i.id === id);
-  if (!inst || inst.running || state.busy.has(id)) return;
+  if (!inst || inst.running) return;
+  if (state.busy.has(id)) {
+    // Its files are still coming in the background: start as soon as they're in.
+    if (state.prefetching.has(id)) {
+      state.playAfter = { id, quick };
+      toast("Starting as soon as the game files are in.");
+      renderPlay();
+    }
+    return;
+  }
   state.busy.set(id, { id, stage: "Getting ready", done: 0, total: 0 });
   renderPlay();
   status();
   if (remember("console") !== "off") openConsole(id, true);
   try {
-    await invoke("launch_instance", { id });
+    await invoke("launch_instance", { id, quick: quick || null });
   } catch (err) {
     state.busy.delete(id);
     fail(err);
@@ -471,9 +497,76 @@ function status() {
 
 // ---------------------------------------------------------------- new instance
 
+// The new-instance screen: Minecraft's release lines as big cards (1.21, 1.20, ...), and on the right the one you
+// picked, its exact version, the mod loader and a name. Snapshots and the old betas and alphas list as rows.
+
+// What Mojang called each update, and for the bigger ones a line of what it brought. Drops inside a line (1.21.2,
+// 1.21.4, ...) have their own names; a line this doesn't know shows its release date instead.
+const UPDATES = {
+  "1.21": ["Tricky Trials", "Trial chambers, the breeze, the mace and the crafter. The drops after it added the pale garden, happy ghasts, copper golems and spears."],
+  "1.21.2": ["Bundles of Bravery"], "1.21.4": ["The Garden Awakens"], "1.21.5": ["Spring to Life"],
+  "1.21.6": ["Chase the Skies"], "1.21.9": ["The Copper Age"], "1.21.11": ["Mounts of Mayhem"],
+  "1.20": ["Trails & Tales", "Cherry groves, camels, sniffers, archaeology and armour trims."],
+  "1.19": ["The Wild Update", "The deep dark and the warden, mangrove swamps, frogs and the allay."],
+  "1.18": ["Caves & Cliffs: Part II", "Taller mountains, far deeper caves and new world generation down to Y -64."],
+  "1.17": ["Caves & Cliffs: Part I", "Copper, amethyst, axolotls, goats and glow squid."],
+  "1.16": ["Nether Update", "New Nether biomes, piglins, netherite and the respawn anchor."],
+  "1.15": ["Buzzy Bees", "Bees, hives and honey, and a long list of fixes."],
+  "1.14": ["Village & Pillage", "Rebuilt villages and villager jobs, pillager raids and a pile of new blocks."],
+  "1.13": ["Update Aquatic", "Living oceans: dolphins, turtles, shipwrecks and the trident."],
+  "1.12": ["World of Color", "Concrete, glazed terracotta and the recipe book."],
+  "1.11": ["Exploration Update", "Woodland mansions, explorer maps, llamas and the totem of undying."],
+  "1.10": ["Frostburn Update", "Polar bears, strays, husks and magma blocks."],
+  "1.9": ["Combat Update", "The attack cooldown, shields, dual wielding and End cities."],
+  "1.8": ["Bountiful Update", "Ocean monuments, slime blocks and banners. 1.8.9 is still the classic PvP version."],
+};
+const LOADER_ABOUT = {
+  vanilla: "The game exactly as Mojang ships it, no mods.",
+  fabric: "Light and quick to start. Most performance mods are made for it.",
+  quilt: "A Fabric offshoot that runs most Fabric mods too.",
+  forge: "The loader behind many of the big older mod packs.",
+  neoforge: "Forge's successor, home to most big modern mod packs.",
+};
+// The launcher's own black holes, one per line, so the cards read as a set; lines without one share the spares.
+const LINE_ART = {
+  "1.21": "clip-stellar-black-hole", "1.20": "clip-massive-black-hole", "1.19": "torus", "1.18": "clip-emission-nebula",
+  "1.17": "settings", "1.16": "crimson", "1.15": "emerald", "1.14": "violet", "1.13": "accounts", "1.12": "core", "1.8": "ember",
+};
+const SPARE_ART = ["clip-interstallar", "quasar", "clip-ultramassive-black-hole", "clip-intermediate-black-hole", "clip-singularity", "home", "mods", "clip-galactic-core", "clip-galactic-nebula", "clip-molecular-cloud"];
+
 const draft = { filter: "release", loader: "vanilla", version: "", query: "", visible: [] };
 let loaderTimer;
 let loaderTicket = 0;
+
+const month = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", year: "numeric" });
+const lineOf = (id) => id.split(".").slice(0, 2).join(".");
+const parts = (id) => id.split(".").map((n) => parseInt(n, 10) || 0);
+const older = (a, b) => { const x = parts(a), y = parts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); return false; };
+
+/** Release lines, newest first, each with its releases newest first (the manifest's own order). */
+function releaseLines() {
+  if (state.versionLines) return state.versionLines;
+  const map = new Map();
+  for (const v of state.versions.versions) {
+    if (v.type !== "release") continue;
+    const key = lineOf(v.id);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(v);
+  }
+  let spare = 0;
+  state.versionLines = [...map].map(([key, list]) => ({ key, list, art: bgStill(LINE_ART[key] || SPARE_ART[spare++ % SPARE_ART.length]) }));
+  return state.versionLines;
+}
+
+/** The drop a release belongs to: 1.21.3 is Bundles of Bravery (1.21.2's hotfix), 1.21.1 is Tricky Trials. */
+function dropOf(id) {
+  let best = null;
+  for (const key of Object.keys(UPDATES)) {
+    if (lineOf(key) !== lineOf(id) || older(id, key)) continue;
+    if (!best || older(best, key)) best = key;
+  }
+  return best;
+}
 
 async function openNew() {
   $("#new-name").value = "";
@@ -481,7 +574,7 @@ async function openNew() {
   $("#new-error").textContent = "";
   draft.query = "";
   setLoader("vanilla");
-  $("#dlg-new").showModal();
+  show("new");
   if (!state.versions) {
     $("#new-versions").replaceChildren(h("p", { class: "empty" }, "Loading Mojang's version list"));
     try {
@@ -492,32 +585,89 @@ async function openNew() {
     }
   }
   if (!draft.version) draft.version = state.versions.latest_release;
-  $("#new-picked").textContent = draft.version;
   renderVersions();
+  renderPick();
 }
 
 function renderVersions() {
   if (!state.versions) return;
   const q = draft.query.trim().toLowerCase();
   const { latest_release: release, latest_snapshot: snapshot } = state.versions;
-  const list = state.versions.versions.filter(
-    (v) => (draft.filter === "old" ? v.type.startsWith("old_") : v.type === draft.filter) && (!q || v.id.toLowerCase().includes(q)),
-  );
-  draft.visible = list.map((v) => v.id);
   const box = $("#new-versions");
-  box.replaceChildren(...list.map((v) => h("div", { class: "vrow", role: "option", "aria-selected": String(v.id === draft.version), "data-id": v.id, onclick: () => pickVersion(v.id) },
-    h("span", { class: "vid" }, v.id),
-    v.id === release || v.id === snapshot ? h("span", { class: "tag" }, "Latest") : null,
-    h("span", { class: "vdate" }, day(v.releaseTime)))));
-  if (!list.length) box.append(h("p", { class: "empty" }, "No versions match."));
+  if (draft.filter === "release") {
+    const lines = releaseLines().filter((l) => !q || l.list.some((v) => v.id.includes(q))
+      || l.list.some((v) => (UPDATES[dropOf(v.id)]?.[0] || "").toLowerCase().includes(q)));
+    draft.visible = lines.map((l) => l.list[0].id);
+    box.className = "nv-grid";
+    box.replaceChildren(...lines.map((l) => {
+      const mine = l.list.some((v) => v.id === draft.version);
+      return h("button", {
+        type: "button", class: "nv-card", role: "option", tabindex: "-1", "aria-selected": String(mine), "data-line": l.key,
+        "aria-label": `Minecraft ${l.key}${UPDATES[l.key] ? `, ${UPDATES[l.key][0]}` : ""}`,
+        onclick: () => { if (!l.list.some((v) => v.id === draft.version)) pickVersion(l.list[0].id); },
+      },
+      h("span", { class: "nv-card-art", style: `background-image:url("${l.art}")` }),
+      h("span", { class: "nv-card-top" },
+        l.list[0].id === release ? h("span", { class: "tag" }, "Latest") : null,
+        h("span", { class: "nv-count" }, l.list.length === 1 ? month(l.list[0].releaseTime) : `${l.list.length} versions`)),
+      h("span", { class: "nv-card-foot" },
+        h("b", {}, l.key),
+        h("span", {}, UPDATES[l.key]?.[0] || `Released ${month(l.list[l.list.length - 1].releaseTime)}`)));
+    }));
+    if (!lines.length) box.append(h("p", { class: "empty" }, "No versions match."));
+  } else {
+    const list = state.versions.versions.filter(
+      (v) => (draft.filter === "old" ? v.type.startsWith("old_") : v.type === draft.filter) && (!q || v.id.toLowerCase().includes(q)),
+    );
+    draft.visible = list.map((v) => v.id);
+    box.className = "vlist nv-list";
+    box.replaceChildren(...list.map((v) => h("div", { class: "vrow", role: "option", "aria-selected": String(v.id === draft.version), "data-id": v.id, onclick: () => pickVersion(v.id) },
+      h("span", { class: "vid" }, v.id),
+      v.id === release || v.id === snapshot ? h("span", { class: "tag" }, "Latest") : null,
+      h("span", { class: "vdate" }, day(v.releaseTime)))));
+    if (!list.length) box.append(h("p", { class: "empty" }, "No versions match."));
+  }
   box.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+}
+
+/** The right-hand panel: the picked version's art, name, what it brought, and its exact versions. */
+function renderPick() {
+  const v = state.versions?.versions.find((x) => x.id === draft.version);
+  if (!v) return;
+  const { latest_release: release, latest_snapshot: snapshot } = state.versions;
+  const isRelease = v.type === "release";
+  const line = isRelease ? releaseLines().find((l) => l.key === lineOf(v.id)) : null;
+  const drop = isRelease ? dropOf(v.id) : null;
+  const kind = { release: "Release", snapshot: "Snapshot", old_beta: "Beta", old_alpha: "Alpha" }[v.type] || v.type;
+  $("#nv-art").style.backgroundImage = `url("${line ? line.art : bgStill(v.type === "snapshot" ? "violet" : "accounts")}")`;
+  $("#nv-kicker").textContent = `Minecraft ${v.id}`;
+  $("#nv-name").textContent = isRelease ? (UPDATES[drop]?.[0] || `Java Edition ${line.key}`) : kind === "Snapshot" ? "A snapshot" : `The ${kind.toLowerCase()} days`;
+  $("#nv-chips").replaceChildren(...[kind, month(v.releaseTime), v.id === release || v.id === snapshot ? "Latest" : null]
+    .filter(Boolean).map((t) => h("span", {}, t)));
+  $("#nv-desc").textContent = isRelease
+    ? (UPDATES[line.key]?.[1] || `Released ${day(line.list[line.list.length - 1].releaseTime)}${line.list.length > 1 ? `; ${line.list[0].id} is its newest version` : ""}.`)
+    : v.type === "snapshot"
+      ? "An early look at the next update. A world opened in a snapshot may not open in a release again, so play on a copy."
+      : "From Minecraft's early years. No mod loaders, and servers for it are rare.";
+  const pick = $("#new-version");
+  $("#new-version-field").hidden = !isRelease || line.list.length < 2;
+  if (isRelease) {
+    pick.replaceChildren(...line.list.map((x) => {
+      const name = UPDATES[x.id]?.[0];
+      return h("option", { value: x.id, selected: x.id === v.id }, name ? `${x.id} · ${name}` : x.id);
+    }));
+  }
 }
 
 function pickVersion(id, scroll) {
   draft.version = id;
-  $("#new-picked").textContent = id;
-  for (const row of $$("#new-versions .vrow")) row.setAttribute("aria-selected", String(row.dataset.id === id));
+  if (draft.filter === "release") {
+    for (const card of $$("#new-versions .nv-card")) card.setAttribute("aria-selected", String(card.dataset.line === lineOf(id)));
+  } else {
+    for (const row of $$("#new-versions .vrow")) row.setAttribute("aria-selected", String(row.dataset.id === id));
+  }
   if (scroll) $('#new-versions [aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  renderPick();
   clearTimeout(loaderTimer);
   loaderTimer = setTimeout(loadLoaderVersions, 250);
 }
@@ -525,6 +675,7 @@ function pickVersion(id, scroll) {
 function setLoader(loader) {
   draft.loader = loader;
   for (const b of $$("#new-loader button")) b.setAttribute("aria-pressed", String(b.dataset.l === loader));
+  $("#nv-loader-about").textContent = LOADER_ABOUT[loader];
   $("#new-lv-field").hidden = loader === "vanilla";
   loadLoaderVersions();
 }
@@ -547,22 +698,28 @@ async function loadLoaderVersions() {
   }
 }
 
-async function createInstance() {
+async function createInstance(andPlay) {
   const error = $("#new-error");
   error.textContent = "";
   if (!draft.version) return (error.textContent = "Pick a Minecraft version first.");
   const loaderVersion = draft.loader === "vanilla" ? "" : $("#new-lv").value;
   if (draft.loader !== "vanilla" && !loaderVersion) return (error.textContent = `Pick a ${LOADER[draft.loader]} version first.`);
+  for (const b of [$("#new-play"), $("#new-create")]) b.disabled = true;
   try {
     const inst = await invoke("create_instance", { name: $("#new-name").value, version: draft.version, loader: draft.loader, loaderVersion });
-    $("#dlg-new").close();
     state.selected = inst.id;
     remember("selected", inst.id);
     await refresh();
     show("play");
-    toast(`${inst.name} is ready. Press Play and it downloads what it needs.`, "good");
+    if (andPlay === true) play(inst.id);
+    else if (state.settings?.prefetch) {
+      toast(`${inst.name} is made. Its game files are downloading now, so Play starts sooner.`, "good");
+      prefetch(inst.id);
+    } else toast(`${inst.name} is ready. Press Play and it downloads what it needs.`, "good");
   } catch (err) {
     error.textContent = String(err);
+  } finally {
+    for (const b of [$("#new-play"), $("#new-create")]) b.disabled = false;
   }
 }
 
@@ -704,8 +861,9 @@ function hitRow(hit) {
   const key = `${hit.source}:${hit.id}`;
   const have = m.kind !== "modpack" && m.installed.some((x) => x.source === hit.source && x.project === hit.id);
   const busy = m.installing.has(key);
-  return h("article", { class: "hit is-link", onclick: (ev) => { if (!ev.target.closest("button")) openProject(hit); } },
-    thumb(hit.icon, hit.title),
+  const shot = (m.kind === "resourcepack" || m.kind === "shader") && hit.preview;
+  return h("article", { class: shot ? "hit is-link has-shot" : "hit is-link", onclick: (ev) => { if (!ev.target.closest("button")) openProject(hit); } },
+    shot ? h("img", { class: "hit-shot", src: hit.preview, alt: "", loading: "lazy", onerror: (ev) => ev.target.replaceWith(thumb(hit.icon, hit.title)) }) : thumb(hit.icon, hit.title),
     h("div", { class: "hit-body" },
       h("h3", {},
         h("button", { class: "linkish", title: "More about it", onclick: () => openProject(hit) }, hit.title),
@@ -1263,6 +1421,9 @@ function renderSettings() {
   $("#s-min").checked = s.minimize_on_launch;
   $("#s-jei").checked = s.quiet_jei;
   $("#s-client").checked = s.client_everywhere;
+  $("#s-prefetch").checked = s.prefetch;
+  $("#s-discord").checked = s.discord_status;
+  $("#s-friends").checked = s.friends_presence;
   renderBgPicker();
   $("#s-console").checked = remember("console") !== "off";
   $("#s-intro").checked = remember("intro") !== "off";
@@ -1285,6 +1446,9 @@ function saveSettings() {
     minimize_on_launch: $("#s-min").checked,
     quiet_jei: $("#s-jei").checked,
     client_everywhere: $("#s-client").checked,
+    prefetch: $("#s-prefetch").checked,
+    discord_status: $("#s-discord").checked,
+    friends_presence: $("#s-friends").checked,
     java_path: $("#s-java").value.trim(),
     jvm_args: $("#s-jvm").value.trim(),
   });
@@ -1301,6 +1465,311 @@ function saveSettings() {
       fail(err);
     }
   }, 400);
+}
+
+// ---------------------------------------------------------------- jump back in
+
+// The selected instance's newest worlds and its servers (with live player counts), one click from playing them.
+const jump = { id: "", data: null, pings: new Map() };
+
+/** Straight into a world needs Minecraft 1.20 or newer (Quick Play); servers work on any version. */
+function quickWorlds(version) {
+  if (/^[a-z]/i.test(version)) return false;
+  const m = /^1\.(\d+)/.exec(version);
+  return !m || Number(m[1]) >= 20;
+}
+
+function loadJump(force) {
+  const inst = current();
+  if (!inst || inst.dev) {
+    jump.id = "";
+    jump.data = null;
+    return renderJump();
+  }
+  if (!force && jump.id === inst.id) return renderJump();
+  const id = (jump.id = inst.id);
+  if (!force) jump.data = null;
+  renderJump();
+  invoke("recents", { instance: id }).then((data) => {
+    if (jump.id !== id) return;
+    jump.data = data;
+    renderJump();
+    for (const s of data.servers.slice(0, 4)) {
+      invoke("ping_server", { address: s.address })
+        .then((st) => jump.pings.set(s.address, st))
+        .catch((err) => jump.pings.set(s.address, { error: String(err) }))
+        .finally(() => { if (jump.id === id) renderJump(); });
+    }
+  }).catch(() => {});
+}
+
+function renderJump() {
+  const box = $("#jump");
+  const inst = current();
+  const d = jump.data;
+  const worlds = d && inst && quickWorlds(inst.version) ? d.worlds.slice(0, 4) : [];
+  const servers = d ? d.servers.slice(0, 4) : [];
+  if (!inst || (!worlds.length && !servers.length)) {
+    box.hidden = true;
+    return box.replaceChildren();
+  }
+  box.hidden = false;
+  const off = inst.running || (state.busy.has(inst.id) && !state.prefetching.has(inst.id));
+  const pic = (src) => (src ? h("img", { class: "jt-pic", src, alt: "" }) : h("span", { class: "jt-pic jt-blank" }, icon("globe")));
+  const tile = (picture, title, line, label, go, live) => h("button", { class: "jump-tile", type: "button", disabled: off, title: label, "aria-label": label, onclick: go },
+    picture,
+    h("span", { class: "jt-text" }, h("strong", {}, title), h("small", {}, live ? h("span", { class: "jt-live", "aria-hidden": "true" }) : null, line)),
+    h("span", { class: "jt-go", "aria-hidden": "true" }, icon("play")));
+  box.replaceChildren(
+    h("div", { class: "shelf-head" }, h("h2", { class: "h3" }, "Jump back in")),
+    h("div", { class: "jump-row" },
+      ...worlds.map((w) => tile(pic(w.icon), w.id, w.modified ? `Played ${whenAgo(w.modified)}` : "World", `Play ${w.id}`, () => play(inst.id, { world: w.id }))),
+      ...servers.map((s) => {
+        const p = jump.pings.get(s.address);
+        const line = !p ? "Checking" : p.error ? "Offline right now" : `${p.online.toLocaleString()} online · ${p.ms} ms`;
+        return tile(pic(s.icon), s.name, line, `Join ${s.name}`, () => play(inst.id, { server: s.address }), p && !p.error);
+      })));
+}
+
+// ---------------------------------------------------------------- friends
+
+const fr = { data: null, error: "", at: 0, busy: false, who: "" };
+const signedInAs = () => state.accounts?.find((a) => a.selected)?.uuid || "";
+
+async function loadFriends(force) {
+  const who = signedInAs();
+  if (!who) {
+    Object.assign(fr, { data: null, error: "", who: "" });
+    return renderFriends();
+  }
+  if (fr.who !== who) Object.assign(fr, { data: null, error: "", at: 0, who });
+  if (fr.busy || (!force && Date.now() - fr.at < 30_000)) return renderFriends();
+  fr.busy = true;
+  renderFriends();
+  try {
+    const data = await invoke("friends_get");
+    if (fr.who === who) Object.assign(fr, { data, error: "" });
+  } catch (err) {
+    if (fr.who === who) fr.error = String(err);
+  }
+  fr.busy = false;
+  fr.at = Date.now();
+  renderFriends();
+  if ($("#dlg-friends").open) renderFriendsDialog();
+}
+
+/** "Fabric 1.21.11", the way friends' versions are written. */
+const versionLabel = (i) => `${i.loader === "vanilla" ? "Minecraft" : LOADER[i.loader]} ${i.version}`;
+
+function joinFriend(f) {
+  const inst = state.instances.find((i) => !i.dev && versionLabel(i) === f.version && !i.running) || current();
+  if (!inst) return openNew();
+  if (inst.running) return toast(`${inst.name} is already running.`);
+  play(inst.id, { server: f.server });
+}
+
+const initial = (name) => h("span", { class: "fr-dot", "aria-hidden": "true" }, (name || "?").slice(0, 1).toUpperCase());
+
+function renderFriends() {
+  const box = $("#friends");
+  // Signed out, or the service can't be reached: no box on Home (the Friends dialog still says why).
+  if (!signedInAs() || (!fr.data && fr.error)) {
+    box.hidden = true;
+    return box.replaceChildren();
+  }
+  box.hidden = false;
+  const d = fr.data;
+  const online = d ? d.friends.filter((f) => f.online) : [];
+  const asks = d ? d.incoming.length : 0;
+  let body;
+  if (!d) body = h("p", { class: "fr-note" }, fr.error || "Looking for your friends");
+  else if (!d.friends.length) body = h("p", { class: "fr-note" }, "Add friends who play with Anti Horizon to see when they're on, and where.");
+  else if (!online.length) body = h("p", { class: "fr-note" }, d.friends.length === 1 ? "Your friend isn't playing right now." : `None of your ${d.friends.length} friends are playing right now.`);
+  else {
+    body = h("div", { class: "fr-row" }, ...online.slice(0, 6).map((f) => h("div", { class: "fr-card" },
+      initial(f.name),
+      h("span", { class: "fr-text" }, h("strong", {}, f.name || "A friend"), h("small", {}, [f.version, f.server ? `on ${f.server}` : "in a world or a menu"].filter(Boolean).join(" · "))),
+      f.server ? h("button", { class: "btn btn-line btn-sm", type: "button", onclick: () => joinFriend(f) }, "Join") : null)));
+  }
+  box.replaceChildren(
+    h("div", { class: "shelf-head" }, h("h2", { class: "h3" }, "Friends"),
+      d && d.friends.length ? h("span", { class: "count" }, `${online.length} playing`) : null,
+      h("button", { class: "btn-text shelf-import", type: "button", onclick: openFriends }, asks ? `Requests (${asks})` : "Add friends")),
+    body);
+}
+
+function openFriends() {
+  $("#fr-error").textContent = "";
+  renderFriendsDialog();
+  $("#dlg-friends").showModal();
+  loadFriends(true);
+}
+
+function renderFriendsDialog() {
+  const d = fr.data || { friends: [], incoming: [], outgoing: [] };
+  const act = (label, run, gold) => h("button", { class: `btn btn-sm ${gold ? "btn-gold" : "btn-line"}`, type: "button", onclick: run }, label);
+  const row = (p, note, ...actions) => h("div", { class: "fr-line" }, initial(p.name),
+    h("span", { class: "fr-text" }, h("strong", {}, p.name || "A player"), note ? h("small", {}, note) : null), ...actions);
+  const part = (title, rows) => (rows.length ? [h("p", { class: "fr-sec" }, title), ...rows] : []);
+  const removing = (p) => async () => {
+    if (await ask(`Remove ${p.name || "this friend"}?`, "You stop seeing each other's games. Either of you can add the other again.", "Remove")) {
+      friendDo("friend_remove", { uuid: p.uuid });
+    }
+  };
+  $("#fr-lists").replaceChildren(
+    ...part("Want to be friends", d.incoming.map((p) => row(p, "", act("Accept", () => friendDo("friend_add", { name: p.uuid }), true), act("Decline", () => friendDo("friend_remove", { uuid: p.uuid }))))),
+    ...part("Friends", d.friends.map((p) => row(p, p.online ? [p.version, p.server && `on ${p.server}`].filter(Boolean).join(" · ") || "Playing" : "Offline", act("Remove", removing(p))))),
+    ...part("Asked", d.outgoing.map((p) => row(p, "Waiting for them to add you back", act("Cancel", () => friendDo("friend_remove", { uuid: p.uuid }))))),
+    d.incoming.length || d.friends.length || d.outgoing.length ? null : h("p", { class: "fr-note" }, fr.busy ? "Loading" : fr.error || "No friends yet."));
+}
+
+async function friendDo(cmd, args) {
+  $("#fr-error").textContent = "";
+  try {
+    fr.data = await invoke(cmd, args);
+    fr.at = Date.now();
+    return true;
+  } catch (err) {
+    $("#fr-error").textContent = String(err);
+    return false;
+  } finally {
+    renderFriendsDialog();
+    renderFriends();
+  }
+}
+
+// ---------------------------------------------------------------- after a crash
+
+// What went wrong, in plain words, with the mod to blame when there is one and a button to switch it off and play.
+async function explainCrash(id, code) {
+  const d = await invoke("crash_report", { id }).catch(() => null);
+  if (!d) return toast(`Minecraft closed with an error (code ${code}).`, "bad", { label: "Console", run: () => openConsole(id) });
+  const inst = state.instances.find((i) => i.id === id);
+  const close = () => $("#dlg-crash").close();
+  $("#crash-eyebrow").textContent = inst ? `${inst.name} crashed` : "Minecraft crashed";
+  $("#crash-title").textContent = d.title;
+  $("#crash-detail").textContent = d.detail;
+  const acts = d.culprits.map((c) => h("button", { class: "btn btn-gold", type: "button", onclick: async () => {
+    try {
+      await invoke("toggle_mod", { instance: id, kind: "mod", file: c.file });
+    } catch (err) {
+      return fail(err);
+    }
+    close();
+    toast(`${c.name} is off. Switch it back on any time under Content.`);
+    play(id);
+  } }, `Switch off ${c.name} and play`));
+  if (d.fix === "memory" || d.fix === "java") acts.push(h("button", { class: "btn btn-line", type: "button", onclick: () => { close(); show("settings"); } }, "Open Settings"));
+  acts.push(h("button", { class: "btn btn-line", type: "button", onclick: () => { close(); openConsole(id); } }, icon("terminal"), "Console"));
+  $("#crash-actions").replaceChildren(...acts);
+  $("#dlg-crash").showModal();
+}
+
+// ---------------------------------------------------------------- faster first Play
+
+/** A new instance's game files, fetched in the background so its first Play starts sooner. */
+async function prefetch(id) {
+  const inst = state.instances.find((i) => i.id === id);
+  if (!inst || inst.dev || !state.settings?.prefetch || state.busy.has(id) || state.instances.some((i) => i.running)) return;
+  state.prefetching.add(id);
+  try {
+    await invoke("install_instance", { id });
+  } catch {
+    // Play tries again and says what's wrong
+  } finally {
+    state.prefetching.delete(id);
+  }
+}
+
+// ---------------------------------------------------------------- presets (Cosmetics page)
+
+// A skin and cosmetics saved together, worn in one click here or from the Presets tab of the in-game menu.
+function pngBytes(dataUrl) {
+  const bin = atob(String(dataUrl).split(",")[1] || "");
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const presetLook = (p) => ({ cape: p.cape || null, wings: p.wings || null, head: p.head || null });
+const lookWords = (p) => ["cape", "wings", "head"].map((k) => cos.catalog?.[k]?.find((c) => c.id === p[k])?.name).filter(Boolean).join(" · ") || "No cosmetics";
+
+function presetsPane() {
+  const list = cos.presets || [];
+  const picked = list.find((p) => p.id === cos.preset);
+  const form = h("form", { class: "pre-save", onsubmit: (ev) => { ev.preventDefault(); savePreset(ev.target.elements.name.value); } },
+    h("input", { name: "name", maxlength: "32", placeholder: "Name what you're wearing", autocomplete: "off", spellcheck: "false", "aria-label": "Preset name" }),
+    h("button", { class: "btn btn-line", type: "submit", disabled: !cos.name || cos.busy }, icon("plus"), "Save as preset"));
+  const cards = list.map((p) => h("div", { class: p.id === cos.preset ? "cos-card is-picked" : "cos-card" },
+    h("button", { class: "cos-pick", type: "button", "aria-pressed": String(p.id === cos.preset), onclick: () => previewPreset(p) },
+      h("span", { class: "cos-pic pre-pic" }, p.picture
+        ? h("span", { class: "pre-face", style: `background-image:url("${p.picture}"),url("${p.picture}")`, "aria-hidden": "true" })
+        : h("span", { class: "cos-none", "aria-hidden": "true" }, icon("user"))),
+      h("strong", {}, p.name),
+      h("small", {}, lookWords(p)))));
+  return h("div", { class: "pre-pane" },
+    form,
+    cards.length ? h("div", { class: "cos-grid" }, ...cards)
+      : h("p", { class: "cos-note" }, "Save your skin and cosmetics as a preset, then switch back to it in one click: here, or in game from the Presets tab of the Right Shift menu."),
+    picked ? h("div", { class: "pre-actions" },
+      h("button", { class: "btn btn-gold", type: "button", disabled: cos.busy || !cos.name, onclick: () => wearPreset(picked) }, icon("check"), cos.busy ? "Putting it on" : `Wear ${picked.name}`),
+      h("button", { class: "btn btn-line", type: "button", disabled: cos.busy, onclick: () => deletePreset(picked) }, icon("trash"), "Delete")) : null);
+}
+
+function previewPreset(p) {
+  cos.preset = p.id;
+  cos.viewer?.set(p.picture || cos.skin, p.picture ? p.variant === "slim" : cos.slim, presetLook(p));
+  renderCosmetics(true);
+}
+
+async function savePreset(name) {
+  if (!cos.name) return addAccount();
+  cos.error = "";
+  try {
+    const skin = String(cos.skin || "").startsWith("data:image/png") ? cos.skin : "";
+    const p = await invoke("preset_save", { name, skin, variant: cos.slim ? "slim" : "classic", look: presetLook(cos.look) });
+    cos.presets = [...(cos.presets || []), p];
+    cos.preset = p.id;
+    toast(`Saved ${p.name}. It's in the game's Presets tab too.`);
+  } catch (err) {
+    cos.error = String(err);
+  }
+  renderCosmetics(true);
+}
+
+async function wearPreset(p) {
+  cos.busy = true;
+  cos.error = "";
+  renderCosmetics(true);
+  try {
+    if (p.picture) {
+      await invoke("upload_skin", pngBytes(p.picture), { headers: { "x-variant": p.variant } });
+      cos.skin = p.picture;
+      cos.slim = p.variant === "slim";
+    }
+    const done = await invoke("cosmetics_set", { look: presetLook(p) });
+    cos.saved = presetLook(done.look);
+    cos.look = { ...cos.saved };
+    cos.viewer?.set(cos.skin, cos.slim, cos.look);
+    toast(`You're wearing ${p.name}.`);
+  } catch (err) {
+    cos.error = String(err);
+  }
+  cos.busy = false;
+  renderCosmetics(true);
+}
+
+async function deletePreset(p) {
+  if (!(await ask(`Delete ${p.name}?`, "The preset goes; your skin and cosmetics stay as they are.", "Delete"))) return;
+  try {
+    await invoke("preset_delete", { id: p.id });
+    cos.presets = (cos.presets || []).filter((x) => x.id !== p.id);
+    cos.preset = null;
+    cos.viewer?.set(cos.skin, cos.slim, cos.look);
+  } catch (err) {
+    cos.error = String(err);
+  }
+  renderCosmetics(true);
 }
 
 // ---------------------------------------------------------------- wiring
@@ -1351,17 +1820,26 @@ function wire() {
     renderVersions();
   });
   $("#new-versions").addEventListener("keydown", (ev) => {
-    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[ev.key];
+    if (!step) return;
     ev.preventDefault();
-    const i = draft.visible.indexOf(draft.version);
-    const next = draft.visible[Math.min(draft.visible.length - 1, Math.max(0, i + (ev.key === "ArrowDown" ? 1 : -1)))];
+    const at = draft.filter === "release"
+      ? draft.visible.findIndex((id) => lineOf(id) === lineOf(draft.version))
+      : draft.visible.indexOf(draft.version);
+    const next = draft.visible[Math.min(draft.visible.length - 1, Math.max(0, at + step))];
     if (next) pickVersion(next, true);
+  });
+  $("#new-version").addEventListener("change", (ev) => pickVersion(ev.target.value));
+  $("#new-back").addEventListener("click", () => show("play"));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && state.view === "new" && !document.querySelector("dialog[open]")) show("play");
   });
   $("#new-loader").addEventListener("click", (ev) => {
     const b = ev.target.closest("button");
     if (b) setLoader(b.dataset.l);
   });
-  $("#new-create").addEventListener("click", createInstance);
+  $("#new-create").addEventListener("click", () => createInstance(false));
+  $("#new-play").addEventListener("click", () => createInstance(true));
 
   $("#mods-instance").addEventListener("change", (ev) => {
     state.mods.instance = ev.target.value;
@@ -1432,7 +1910,13 @@ function wire() {
   $("#dlg-login").addEventListener("close", () => invoke("login_cancel").catch(() => {}));
 
   for (const id of ["s-mem", "s-java", "s-jvm"]) $(`#${id}`).addEventListener("input", saveSettings);
-  for (const id of ["s-gc", "s-min", "s-jei", "s-client"]) $(`#${id}`).addEventListener("change", saveSettings);
+  for (const id of ["s-gc", "s-min", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends"]) $(`#${id}`).addEventListener("change", saveSettings);
+  $("#fr-add").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const name = $("#fr-name").value.trim();
+    if (!name) return;
+    if (await friendDo("friend_add", { name })) $("#fr-name").value = "";
+  });
   $("#s-open").addEventListener("click", () => invoke("open_data_folder").catch(fail));
   // A per-PC preference, so it lives with the window rather than in the launcher's settings file.
   $("#s-console").addEventListener("change", (ev) => remember("console", ev.target.checked ? "on" : "off"));
@@ -1459,15 +1943,23 @@ listen("progress", ({ payload }) => {
   const before = state.busy.get(payload.id)?.stage;
   if (["Ready", "Stopped", "Playing"].includes(payload.stage)) state.busy.delete(payload.id);
   else state.busy.set(payload.id, payload);
+  if (["Ready", "Stopped"].includes(payload.stage) && state.prefetching.has(payload.id)) {
+    state.prefetching.delete(payload.id);
+    const wait = state.playAfter;
+    if (wait?.id === payload.id) {
+      state.playAfter = null;
+      if (payload.stage === "Ready") setTimeout(() => play(wait.id, wait.quick), 0);
+    }
+  }
   status();
   if (state.view === "play" && before !== state.busy.get(payload.id)?.stage) renderPlay();
 });
 
 listen("game", async ({ payload }) => {
   await refresh();
-  if (!payload.running && payload.code && !payload.forced) {
-    toast(`Minecraft closed with an error (code ${payload.code}).`, "bad", { label: "Console", run: () => openConsole(payload.id) });
-  }
+  syncBackground();
+  if (!payload.running) loadJump(true);
+  if (!payload.running && payload.code && !payload.forced) explainCrash(payload.id, payload.code);
   if (consoleView.id === payload.id) consoleHead();
 });
 
@@ -1648,6 +2140,10 @@ async function init() {
   renderWho();
   loadFace();
   await refresh();
+  loadFriends(true);
+  setInterval(() => { if (state.view === "play" && !document.hidden && !bgMinimised) loadFriends(true); }, 60_000);
+  const first = current();
+  if (first && !first.profile && !first.last_played) setTimeout(() => prefetch(first.id), 4000);
   $("#s-update").addEventListener("click", () => (update.ready ? installUpdate() : checkUpdate(true)));
   $("#update-pill").addEventListener("click", installUpdate);
   // While installing, the card can't be dismissed: the launcher is about to close for the installer.
@@ -1746,7 +2242,7 @@ const PAGE = 20;
 const ins = { id: "", tab: "content", kind: "all", query: "", sort: "az", page: 0, items: [], rel: "", exportConfig: true, exporting: false };
 const insInst = () => state.instances.find((i) => i.id === ins.id);
 
-function since(seconds) {
+function whenAgo(seconds) {
   if (!seconds) return "";
   let d = Math.round(seconds - Date.now() / 1000);
   if (Math.abs(d) < 60) return "just now";
@@ -1909,7 +2405,7 @@ async function renderFiles(box) {
         class: f.dir ? "frow is-dir" : "frow",
         onclick: f.dir ? () => { ins.rel = rel ? `${rel}/${f.name}` : f.name; renderFiles(box); } : null,
       }, icon(f.dir ? "folder" : "file"), h("span", { class: "fname" }, f.name),
-        h("span", { class: "fmeta" }, f.dir ? "" : size(f.size)), h("span", { class: "fmeta" }, since(f.modified)))))
+        h("span", { class: "fmeta" }, f.dir ? "" : size(f.size)), h("span", { class: "fmeta" }, whenAgo(f.modified)))))
     : empty("This folder is empty.");
   box.replaceChildren(h("div", { class: "ibar" }, crumbs, open), rows);
 }
@@ -1928,7 +2424,7 @@ async function renderWorlds(box) {
   box.replaceChildren(h("div", { class: "wgrid" }, ...list.map((w) => h("article", { class: "world" },
     thumb(w.icon, w.id, "thumb-lg"),
     h("div", { class: "world-main" }, h("h3", {}, w.id),
-      h("p", {}, [w.modified ? `Played ${since(w.modified)}` : "", w.packs ? `${w.packs} data pack${w.packs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "))),
+      h("p", {}, [w.modified ? `Played ${whenAgo(w.modified)}` : "", w.packs ? `${w.packs} data pack${w.packs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "))),
     h("div", { class: "world-tools" },
       h("button", { class: "tool", title: "Open folder", "aria-label": `Open ${w.id}'s folder`, onclick: () => invoke("open_world", { instance: ins.id, id: w.id }).catch(fail) }, icon("folder")),
       h("button", { class: "tool tool-bad", title: "Delete", "aria-label": `Delete ${w.id}`, onclick: () => deleteWorld(w, box) }, icon("trash")))))));
@@ -1997,7 +2493,7 @@ const cos = {
   catalog: null, saved: {}, look: {}, name: null, tab: "cape", busy: false, error: "", skin: "", slim: false, viewer: null,
   owned: [], store: null,
 };
-const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"]];
+const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"], ["presets", "Presets"]];
 // Collection names come with the catalog; cos.set picks one per tab.
 const cosSet = {};
 const STORE_URL = "https://anti-horizon.com/store/";
@@ -2083,6 +2579,7 @@ async function enterCosmetics() {
     cos.skin = Preview3D.mannequin();
     cos.slim = false;
   }
+  cos.presets = await invoke("presets_list").catch(() => cos.presets || []);
   cos.busy = false;
   renderCosmetics();
 }
@@ -2155,7 +2652,12 @@ function renderCosmetics(keepStage) {
     changed && !cos.busy ? h("button", { class: "btn-text", onclick: () => { cos.look = { ...cos.saved }; cos.viewer?.set(cos.skin, cos.slim, cos.look); renderCosmetics(true); } }, "Undo changes") : null);
 
   const tabs = h("nav", { class: "glass itabs skin-tabs", "aria-label": "Cosmetics" },
-    ...COS_TABS.map(([k, t]) => h("button", { type: "button", "aria-current": String(cos.tab === k), onclick: () => { cos.tab = k; renderCosmetics(true); } }, t)));
+    ...COS_TABS.map(([k, t]) => h("button", { type: "button", "aria-current": String(cos.tab === k), onclick: () => {
+      // Leaving Presets puts back what's actually picked in the preview.
+      if (cos.tab === "presets" && k !== "presets") cos.viewer?.set(cos.skin, cos.slim, cos.look);
+      cos.tab = k;
+      renderCosmetics(true);
+    } }, t)));
   const all = cos.catalog[cos.tab] || [];
   const sets = cos.tab === "cape" ? [] : [...new Set(all.map((c) => c.set).filter(Boolean))];
   if (cosSet[cos.tab] && !sets.includes(cosSet[cos.tab])) cosSet[cos.tab] = null;
@@ -2184,7 +2686,7 @@ function renderCosmetics(keepStage) {
   const note = h("p", { class: "cos-note" }, cos.tab === "cape"
     ? "Free. Seen by everyone who plays with the Anti-Horizon client, on any server."
     : h("span", {}, "Seen by everyone who plays with the Anti-Horizon client. Some are free; others are in the ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); invoke("open_url", { url: STORE_URL }).catch(() => {}); } }, "store"), "."));
-  body.replaceChildren(left, h("div", { class: "skin-right" }, tabs, h("div", { class: "skin-pane" }, grid), note));
+  body.replaceChildren(left, h("div", { class: "skin-right" }, tabs, h("div", { class: "skin-pane" }, cos.tab === "presets" ? presetsPane() : grid), cos.tab === "presets" ? null : note));
 }
 
 // ---------------------------------------------------------------- the Skins tab

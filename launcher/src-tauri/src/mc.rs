@@ -51,6 +51,16 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Whether any game is open.
+pub fn any_running() -> bool {
+    !RUNNING.lock().unwrap().is_empty()
+}
+
+/// A number that differs every call, for new file names.
+pub fn now_nanos() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
 /// A name used as a folder (an instance or version id). Refuses anything that could point elsewhere on disk.
 pub fn safe_name(s: &str) -> Result<&str, String> {
     let bad = s.is_empty()
@@ -1023,13 +1033,14 @@ pub fn stop_instance(id: String) -> Result<(), String> {
     }
 }
 
+/// Plays an instance; `quick` starts it straight into a world or onto a server.
 #[tauri::command]
-pub async fn launch_instance(app: AppHandle, id: String) -> Result<(), String> {
+pub async fn launch_instance(app: AppHandle, id: String, quick: Option<crate::play::Quick>) -> Result<(), String> {
     if is_running(&id) {
         return Err("This instance is already running.".into());
     }
     let _busy = Busy::take(&id)?;
-    let result = launch(&app, &id).await;
+    let result = launch(&app, &id, quick.unwrap_or_default()).await;
     if result.is_err() {
         progress(&app, &id, "Stopped", 0, 0);
     }
@@ -1090,7 +1101,7 @@ fn command(p: &Prepared, account: &crate::auth::Account, settings: &store::Setti
     Ok((jvm, main_class, game_args))
 }
 
-async fn launch(app: &AppHandle, id: &str) -> Result<(), String> {
+async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<(), String> {
     let mut inst = load_instance(id)?;
     if !inst.dev.is_empty() {
         // Account-free launching of the client project exists only in the development copy, never in a release.
@@ -1101,6 +1112,11 @@ async fn launch(app: &AppHandle, id: &str) -> Result<(), String> {
     }
     let account = crate::auth::account_for_launch().await?;
     let settings = store::load_settings();
+    // The client mod's Presets tab and friends list sign in to the cosmetics service with the launcher's token.
+    {
+        let account = account.clone();
+        tauri::async_runtime::spawn(async move { crate::cosmetics::share_token(&account).await });
+    }
     console::reset(app, id);
     console::note(app, id, &format!("Getting {} ready", inst.name));
     let p = install(app, &mut inst).await?;
@@ -1125,7 +1141,12 @@ async fn launch(app: &AppHandle, id: &str) -> Result<(), String> {
     if settings.quiet_jei {
         crate::tweaks::quiet_jei(&game);
     }
-    let (mut jvm, main_class, game_args) = command(&p, &account, &settings, &game)?;
+    let (mut jvm, main_class, mut game_args) = command(&p, &account, &settings, &game)?;
+    let jump = crate::play::quick_args(&p.merged, &game, &quick);
+    if !jump.is_empty() {
+        console::note(app, id, &format!("Going straight to {}", jump[1]));
+        game_args.extend(jump);
+    }
     // Newer versions point Java, JNA, LWJGL and Netty at sub-folders of the natives folder; make sure they exist.
     let natives = p2s(&p.natives);
     for arg in &jvm {
@@ -1170,6 +1191,8 @@ fn watch(app: &AppHandle, id: &str, mut inst: Instance, mut child: std::process:
     RUNNING.lock().unwrap().push((id.to_string(), child.id()));
     let _ = app.emit("game", json!({ "id": id, "running": true }));
     progress(app, id, "Playing", 0, 0);
+    crate::discord::playing(id, &inst);
+    crate::friends::online(&inst);
     if minimize {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.minimize();
@@ -1198,6 +1221,10 @@ fn watch(app: &AppHandle, id: &str, mut inst: Instance, mut child: std::process:
             _ => format!("{what} closed"),
         };
         console::note(&app2, &id2, &note);
+        crate::discord::stopped(&id2);
+        if RUNNING.lock().unwrap().is_empty() {
+            crate::friends::offline();
+        }
         let _ = app2.emit("game", json!({ "id": id2, "running": false, "code": code, "forced": forced }));
         if let Some(w) = app2.get_webview_window("main") {
             let _ = w.unminimize();

@@ -137,6 +137,8 @@ pub struct Hit {
     /// When it last changed, as an ISO date.
     updated: String,
     follows: u64,
+    /// A screenshot from its gallery (the featured one when it has one), for packs and shaders.
+    preview: String,
 }
 
 /// Modrinth mixes loaders and resolutions into a project's categories; only these are what it is about.
@@ -229,6 +231,12 @@ async fn mr_search(q: &str, kind: &str, mc: &str, loader: &str, offset: u32, sor
             description: text(h, "description"),
             downloads: h.get("downloads").and_then(Value::as_u64).unwrap_or(0),
             icon: text(h, "icon_url"),
+            preview: h
+                .get("featured_gallery")
+                .and_then(Value::as_str)
+                .or_else(|| h.pointer("/gallery/0").and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_string(),
             url: format!("https://modrinth.com/{}/{}", text(h, "project_type"), text(h, "slug")),
             categories: h
                 .get("display_categories")
@@ -290,6 +298,12 @@ async fn cf_search(q: &str, kind: &str, mc: &str, loader: &str, offset: u32, sor
             description: text(m, "summary"),
             downloads: m.get("downloadCount").and_then(Value::as_f64).unwrap_or(0.0) as u64,
             icon: m.pointer("/logo/thumbnailUrl").and_then(Value::as_str).unwrap_or_default().to_string(),
+            preview: m
+                .pointer("/screenshots/0/thumbnailUrl")
+                .or_else(|| m.pointer("/screenshots/0/url"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
             url: m.pointer("/links/websiteUrl").and_then(Value::as_str).unwrap_or_default().to_string(),
             categories: m
                 .get("categories")

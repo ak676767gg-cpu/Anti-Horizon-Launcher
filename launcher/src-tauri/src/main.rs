@@ -9,12 +9,17 @@ mod clips;
 mod console;
 mod content;
 mod cosmetics;
+mod crash;
 mod deps;
+mod discord;
+mod friends;
 mod installed;
+mod looks;
 mod mc;
 mod mods;
 mod net;
 mod platform;
+mod play;
 mod presets;
 mod skins;
 mod store;
@@ -38,6 +43,15 @@ fn main() {
             mc::install_instance,
             mc::launch_instance,
             mc::stop_instance,
+            play::recents,
+            play::ping_server,
+            crash::crash_report,
+            looks::presets_list,
+            looks::preset_save,
+            looks::preset_delete,
+            friends::friends_get,
+            friends::friend_add,
+            friends::friend_remove,
             mc::open_instance_folder,
             console::get_game_log,
             clips::clip,

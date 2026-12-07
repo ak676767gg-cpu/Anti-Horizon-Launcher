@@ -50,6 +50,12 @@ pub struct Settings {
     pub quiet_jei: bool,
     /// Put the Anti-Horizon client in every Fabric 1.21.11 instance, not only ones made from a preset.
     pub client_everywhere: bool,
+    /// Show what you're playing as your Discord status.
+    pub discord_status: bool,
+    /// Download a new instance's game files in the background, so the first Play starts sooner.
+    pub prefetch: bool,
+    /// Friends see that you're playing, and on which server.
+    pub friends_presence: bool,
 }
 
 impl Default for Settings {
@@ -62,6 +68,9 @@ impl Default for Settings {
             jvm_args: String::new(),
             quiet_jei: true,
             client_everywhere: true,
+            discord_status: true,
+            prefetch: true,
+            friends_presence: true,
         }
     }
 }

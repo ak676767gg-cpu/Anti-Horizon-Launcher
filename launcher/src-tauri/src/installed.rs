@@ -55,6 +55,19 @@ fn read_meta(path: &Path, kind: &str) -> Option<Meta> {
     }
 }
 
+/// The ID a mod jar gives itself (fabric.mod.json, quilt.mod.json or mods.toml), the name the game's logs use for it.
+pub(crate) fn mod_id(path: &Path) -> Option<String> {
+    let mut zip = ZipArchive::new(File::open(path).ok()?).ok()?;
+    if let Some(v) = entry(&mut zip, "fabric.mod.json", 1 << 20).and_then(|b| lenient_json(&b)) {
+        return Some(text(&v, "id")).filter(|s| !s.is_empty());
+    }
+    if let Some(v) = entry(&mut zip, "quilt.mod.json", 1 << 20).and_then(|b| lenient_json(&b)) {
+        return v.pointer("/quilt_loader/id").and_then(Value::as_str).map(String::from);
+    }
+    let raw = entry(&mut zip, "META-INF/neoforge.mods.toml", 1 << 20).or_else(|| entry(&mut zip, "META-INF/mods.toml", 1 << 20))?;
+    toml_value(&String::from_utf8_lossy(&raw), "modId")
+}
+
 fn entry(zip: &mut ZipArchive<File>, name: &str, limit: u64) -> Option<Vec<u8>> {
     let mut f = zip.by_name(name.trim_start_matches('/')).ok()?;
     if f.size() > limit {

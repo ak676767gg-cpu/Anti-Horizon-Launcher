@@ -22,6 +22,7 @@
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.4-3.6 4.2-5.4 7.5-5.4s6.1 1.8 7.5 5.4"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
@@ -92,10 +93,65 @@
   <section class="view view-home" id="view-play">
     <div class="home">
       <div class="hero" id="hero"></div>
+      <div class="jump-wrap">
+        <section class="jump" id="jump" aria-label="Jump back in" hidden></section>
+        <section class="friends" id="friends" aria-label="Friends" hidden></section>
+      </div>
       <div class="shelf-head"><h2 class="h3">Instances</h2><span class="count" id="count"></span>
         <button class="btn-text shelf-import" type="button" id="import-pack" title="Open a .mrpack a friend shared">Import .mrpack</button>
         <input type="file" id="import-file" accept=".mrpack,.zip" hidden></div>
       <div class="shelf" id="instances"></div>
+    </div>
+  </section>
+
+  <section class="view view-new" id="view-new" hidden>
+    <div class="nv">
+      <div class="nv-main">
+        <button class="nv-back" type="button" id="new-back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg>Back to instances</button>
+        <h2 class="nv-title">New instance</h2>
+        <p class="nv-sub">Pick a Minecraft update and how you want to play it. Nothing downloads until you press Play.</p>
+        <div class="nv-tools">
+          <div class="seg" id="new-filter" role="group" aria-label="Version types">
+            <button type="button" data-f="release" aria-pressed="true">Releases</button>
+            <button type="button" data-f="snapshot" aria-pressed="false">Snapshots</button>
+            <button type="button" data-f="old" aria-pressed="false">Betas &amp; alphas</button>
+          </div>
+          <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="new-search" type="search" placeholder="Find a version or update" aria-label="Find a version or update" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="nv-grid" id="new-versions" role="listbox" aria-label="Minecraft versions" tabindex="0"></div>
+      </div>
+      <aside class="nv-panel glass" aria-label="The version you picked">
+        <div class="nv-art" id="nv-art"></div>
+        <div class="nv-body">
+          <div class="nv-head">
+            <p class="eyebrow" id="nv-kicker"></p>
+            <h3 class="nv-name" id="nv-name"></h3>
+            <div class="nv-chips" id="nv-chips"></div>
+          </div>
+          <p class="nv-desc" id="nv-desc"></p>
+          <label class="nv-row" id="new-version-field"><span>Version</span><select id="new-version" aria-label="Exact version"></select></label>
+          <div class="nv-field">
+            <span>Mod loader</span>
+            <div class="nv-loaders" id="new-loader" role="group" aria-label="Mod loader">
+              <button type="button" data-l="vanilla" aria-pressed="true"><img src="img/vanilla-sm.jpg" alt=""><span>Vanilla</span></button>
+              <button type="button" data-l="fabric" aria-pressed="false"><img src="img/fabric-sm.jpg" alt=""><span>Fabric</span></button>
+              <button type="button" data-l="quilt" aria-pressed="false"><img src="img/quilt-sm.jpg" alt=""><span>Quilt</span></button>
+              <button type="button" data-l="forge" aria-pressed="false"><img src="img/forge-sm.jpg" alt=""><span>Forge</span></button>
+              <button type="button" data-l="neoforge" aria-pressed="false"><img src="img/neoforge-sm.jpg" alt=""><span>NeoForge</span></button>
+            </div>
+            <p class="nv-note" id="nv-loader-about"></p>
+          </div>
+          <label class="nv-row" id="new-lv-field" hidden><span>Loader version</span><select id="new-lv"></select></label>
+          <label class="nv-field"><span>Name</span><input id="new-name" maxlength="48" placeholder="Named after the version if left empty" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="nv-foot">
+          <p class="form-error" id="new-error" role="alert"></p>
+          <div class="nv-actions">
+            <button class="btn btn-gold" type="button" id="new-play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Create and play</button>
+            <button class="btn btn-line" type="button" id="new-create">Create</button>
+          </div>
+        </div>
+      </aside>
     </div>
   </section>
 
@@ -211,6 +267,18 @@
           <label class="switch"><input type="checkbox" id="s-client"><span></span></label>
         </div>
         <div class="setting">
+          <div><label for="s-prefetch">Get new instances ready in the background</label><p>Downloads a new instance's game files as soon as you make it, so the first Play starts sooner. Press Play while it's downloading and the game starts once the files are in.</p></div>
+          <label class="switch"><input type="checkbox" id="s-prefetch"><span></span></label>
+        </div>
+        <div class="setting">
+          <div><label for="s-discord">Show what I'm playing on Discord</label><p>Your Discord status shows the instance and version while a game is open, through the Discord app on this PC.</p></div>
+          <label class="switch"><input type="checkbox" id="s-discord"><span></span></label>
+        </div>
+        <div class="setting">
+          <div><label for="s-friends">Friends see when I'm playing</label><p>Friends you've added each other with see that you're playing, the version, and the server you're on (with a Join button). Off: you show as offline.</p></div>
+          <label class="switch"><input type="checkbox" id="s-friends"><span></span></label>
+        </div>
+        <div class="setting">
           <div><label for="s-console">Open the console when a game starts</label><p>Shows what Minecraft prints as it loads and plays: warnings, errors and crashes, live.</p></div>
           <label class="switch"><input type="checkbox" id="s-console"><span></span></label>
         </div>
@@ -252,41 +320,6 @@
 </footer>
 
 <div id="toasts"></div>
-
-<dialog id="dlg-new" aria-labelledby="new-title">
-  <div class="sheet">
-    <header class="sheet-head"><h2 id="new-title">New instance</h2><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
-    <label class="field"><span>Name</span><input id="new-name" autofocus maxlength="48" placeholder="Named after the version if left empty" autocomplete="off" spellcheck="false"></label>
-    <div class="field">
-      <span>Minecraft version <b id="new-picked"></b></span>
-      <div class="row">
-        <div class="seg" id="new-filter" role="group" aria-label="Version types">
-          <button type="button" data-f="release" aria-pressed="true">Releases</button>
-          <button type="button" data-f="snapshot" aria-pressed="false">Snapshots</button>
-          <button type="button" data-f="old" aria-pressed="false">Betas &amp; alphas</button>
-        </div>
-        <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="new-search" type="search" placeholder="Find a version" aria-label="Find a version" autocomplete="off" spellcheck="false"></label>
-      </div>
-      <div class="vlist" id="new-versions" role="listbox" aria-label="Minecraft versions" tabindex="0"></div>
-    </div>
-    <div class="field">
-      <span>Mod loader</span>
-      <div class="seg seg-wide" id="new-loader" role="group" aria-label="Mod loader">
-        <button type="button" data-l="vanilla" aria-pressed="true">Vanilla</button>
-        <button type="button" data-l="fabric" aria-pressed="false">Fabric</button>
-        <button type="button" data-l="quilt" aria-pressed="false">Quilt</button>
-        <button type="button" data-l="forge" aria-pressed="false">Forge</button>
-        <button type="button" data-l="neoforge" aria-pressed="false">NeoForge</button>
-      </div>
-    </div>
-    <label class="field" id="new-lv-field" hidden><span>Loader version</span><select id="new-lv"></select></label>
-    <p class="form-error" id="new-error" role="alert"></p>
-    <footer class="sheet-foot">
-      <button class="btn btn-line" type="button" data-close>Cancel</button>
-      <button class="btn btn-gold" type="button" id="new-create">Create instance</button>
-    </footer>
-  </div>
-</dialog>
 
 <dialog id="dlg-login" aria-labelledby="login-title">
   <div class="sheet">
@@ -345,6 +378,27 @@
       <button type="button" data-t="share"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg>Share</button>
     </nav>
     <div class="inst-body" id="inst-body"></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-crash" aria-labelledby="crash-title">
+  <div class="sheet">
+    <header class="sheet-head"><div><p class="eyebrow" id="crash-eyebrow">Minecraft crashed</p><h2 id="crash-title" class="crash-title"></h2></div><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <p class="crash-detail" id="crash-detail"></p>
+    <footer class="sheet-foot crash-actions" id="crash-actions"></footer>
+  </div>
+</dialog>
+
+<dialog id="dlg-friends" aria-labelledby="fr-title">
+  <div class="sheet">
+    <header class="sheet-head"><h2 id="fr-title">Friends</h2><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <form class="fr-add" id="fr-add">
+      <input id="fr-name" maxlength="16" placeholder="Their Minecraft name" aria-label="Their Minecraft name" autocomplete="off" spellcheck="false">
+      <button class="btn btn-gold" type="submit"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add</button>
+    </form>
+    <p class="fr-hint">They need to have played with Anti Horizon once. Once you've both added each other, you see when the other is playing and on which server.</p>
+    <p class="form-error" id="fr-error" role="alert"></p>
+    <div class="fr-lists" id="fr-lists"></div>
   </div>
 </dialog>
 

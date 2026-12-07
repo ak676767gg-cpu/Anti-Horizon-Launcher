@@ -40,7 +40,7 @@ fn certificates_url() -> String {
 }
 
 /// Standard base64, as inside a PEM block (line breaks skipped).
-fn unbase64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in text.bytes() {
@@ -219,6 +219,44 @@ async fn signed(account: &crate::auth::Account, method: reqwest::Method, body: O
         return Ok((look, owned));
     }
     Err(Fail::Refused("The cosmetics service didn't accept the sign-in.".into()))
+}
+
+/// Any other call to the service as the selected account (friends, presence), signing in again once if needed.
+pub(crate) async fn call(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let account = crate::auth::account_for_launch().await?;
+    for attempt in 0..2 {
+        let t = token(&account, attempt == 1).await.map_err(|f| match f {
+            Fail::Offline(m) | Fail::Refused(m) => m,
+        })?;
+        let mut req = client().request(method.clone(), format!("{}{path}", service())).bearer_auth(&t);
+        if let Some(b) = &body {
+            req = req.json(b);
+        }
+        let res = req.send().await.map_err(|err| format!("Couldn't reach the Anti Horizon service ({err})"))?;
+        let status = res.status();
+        if status.as_u16() == 401 && attempt == 0 {
+            continue;
+        }
+        let v: Value = res.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            return Err(v.get("error").and_then(Value::as_str).map(String::from).unwrap_or_else(|| format!("The Anti Horizon service said no (HTTP {}).", status.as_u16())));
+        }
+        return Ok(v);
+    }
+    Err("The Anti Horizon service didn't accept the sign-in.".into())
+}
+
+/// Hands the client mod a service token for this account (~/.anti-horizon/service.json), so its Presets tab can
+/// change your cosmetics and it can tell friends which server you're on. The token can do nothing else. Quietly
+/// does nothing when the service can't be reached.
+pub(crate) async fn share_token(account: &crate::auth::Account) {
+    let path = crate::platform::home().join(".anti-horizon").join("service.json");
+    let Ok(t) = token(account, false).await else { return };
+    let saved: HashMap<String, Token> = read_json(&tokens_path()).unwrap_or_default();
+    let expires = saved.get(&account.uuid).map(|x| x.expires).unwrap_or(0);
+    let share = crate::store::load_settings().friends_presence;
+    let uuid = account.uuid.replace('-', "").to_lowercase();
+    let _ = write_json(&path, &json!({ "uuid": uuid, "token": t, "expires": expires, "shareServer": share }));
 }
 
 /// What the store says about each wing and head piece (public, no sign-in).
