@@ -60,8 +60,7 @@ WebKit on a Mac and WebKitGTK on Linux. The Modrinth App is built the same way.
 ## Build it yourself
 
 You need Rust and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your system. The Anti-Horizon
-client ships inside the launcher; its built jar is in `src-tauri/presets/anti-horizon-client.jar`, made from
-[../client](../client).
+client ships inside the launcher as a built jar, `src-tauri/presets/anti-horizon-client.jar`.
 
 ```
 cargo build --release --manifest-path src-tauri/Cargo.toml
