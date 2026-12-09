@@ -480,6 +480,8 @@ pub(crate) fn load_ledger(id: &str) -> Ledger {
 struct Pick {
     url: String,
     file: String,
+    /// Modrinth's id for the version picked (empty for CurseForge), so a modpack can be updated later.
+    id: String,
     sha1: Option<String>,
     size: Option<u64>,
     version: String,
@@ -531,6 +533,7 @@ async fn mr_pick(project: &str, kind: &str, mc: &str, loader: &str) -> Result<Pi
     Ok(Pick {
         url: text(f, "url"),
         file: text(f, "filename"),
+        id: text(v, "id"),
         sha1: f.pointer("/hashes/sha1").and_then(Value::as_str).map(String::from),
         size: f.get("size").and_then(Value::as_u64),
         version: text(v, "version_number"),
@@ -579,7 +582,7 @@ async fn cf_pick(key: &str, project: &str, kind: &str, mc: &str, loader: &str) -
         .filter_map(|d| d.get("modId").and_then(Value::as_u64))
         .map(|x| x.to_string())
         .collect();
-    Ok(Pick { url, file: text(f, "fileName"), sha1, size: f.get("fileLength").and_then(Value::as_u64), version: text(f, "displayName"), deps })
+    Ok(Pick { url, file: text(f, "fileName"), id: String::new(), sha1, size: f.get("fileLength").and_then(Value::as_u64), version: text(f, "displayName"), deps })
 }
 
 /// A dependency's name and icon, for the Installed list.
@@ -599,6 +602,11 @@ async fn project_meta(key: Option<&str>, project: &str) -> Option<(String, Strin
 #[tauri::command]
 pub async fn install_mod(instance: String, source: String, project: String, kind: String, title: String, icon: String) -> Result<Vec<String>, String> {
     let inst = load_instance(&instance)?;
+    // A new mod can change worlds (new blocks, new generation): played worlds get a backup first.
+    if kind == "mod" {
+        let id = instance.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::backups::auto(&id)).await;
+    }
     let dir = game_dir(&instance)?.join(folder(&kind)?);
     let key = if source == "curseforge" { Some(cf_key()?) } else { None };
     let mut ledger = load_ledger(&instance);
@@ -883,7 +891,7 @@ async fn cf_plan(key: &str, manifest: &Value) -> Result<Plan, String> {
 }
 
 /// Copies a pack's override folders (configs, resource packs, worlds) into the instance; later folders win.
-fn unpack_overrides(pack: &Path, game: &Path, folders: &[String]) -> Result<(), String> {
+fn unpack_overrides(pack: &Path, game: &Path, folders: &[String], keep_settings: bool) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(pack).map_err(e)?).map_err(e)?;
     for folder in folders {
         for i in 0..zip.len() {
@@ -895,6 +903,10 @@ fn unpack_overrides(pack: &Path, game: &Path, folders: &[String]) -> Result<(), 
                 continue;
             }
             let out = game.join(rel);
+            // An update leaves your own video settings and server list alone.
+            if keep_settings && out.exists() && matches!(rel.to_str(), Some("options.txt" | "servers.dat")) {
+                continue;
+            }
             if entry.is_dir() {
                 std::fs::create_dir_all(&out).map_err(e)?;
                 continue;
@@ -909,7 +921,7 @@ fn unpack_overrides(pack: &Path, game: &Path, folders: &[String]) -> Result<(), 
     Ok(())
 }
 
-async fn fill_pack(app: &AppHandle, inst: &Instance, pack: &Path, plan: &Plan) -> Result<(), String> {
+async fn fill_pack(app: &AppHandle, inst: &Instance, pack: &Path, plan: &Plan, keep_settings: bool) -> Result<(), String> {
     let game = game_dir(&inst.id)?;
     let mut jobs = Vec::new();
     for f in &plan.files {
@@ -917,7 +929,7 @@ async fn fill_pack(app: &AppHandle, inst: &Instance, pack: &Path, plan: &Plan) -
     }
     let (app2, id2) = (app.clone(), inst.id.clone());
     net::download_all(jobs, move |done, total| progress(&app2, &id2, "Downloading the modpack", done, total)).await?;
-    unpack_overrides(pack, &game, &plan.overrides)
+    unpack_overrides(pack, &game, &plan.overrides, keep_settings)
 }
 
 #[derive(Serialize)]
@@ -935,9 +947,22 @@ pub(crate) async fn install_local_pack(app: &AppHandle, pack: &Path, title: Stri
     }
     let name = if title.trim().is_empty() { plan.name.clone() } else { title };
     let inst = create_instance(name, plan.mc.clone(), plan.loader.clone(), plan.loader_version.clone())?;
-    if let Err(err) = fill_pack(app, &inst, pack, &plan).await {
+    if let Err(err) = fill_pack(app, &inst, pack, &plan, false).await {
         let _ = std::fs::remove_dir_all(instance_dir(&inst.id)?);
         return Err(err);
+    }
+    // A pack Modrinth knows (by the file's hash) can be updated later from the Content tab.
+    if let Ok(bytes) = std::fs::read(pack) {
+        let sha: String = {
+            use sha1::{Digest, Sha1};
+            Sha1::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()
+        };
+        if let Ok(v) = mr_get(&format!("{MODRINTH}/version_file/{sha}"), &[("algorithm", "sha1".into())]).await {
+            let project = text(&v, "project_id");
+            if !project.is_empty() {
+                record_pack(&inst.id, &project, &text(&v, "id"), &text(&v, "version_number"), &plan);
+            }
+        }
     }
     progress(app, &inst.id, "Ready", 0, 0);
     Ok(PackResult { instance: inst, skipped: plan.skipped })
@@ -967,11 +992,145 @@ pub async fn install_modpack(app: AppHandle, source: String, project: String, ti
     }
     let name = if title.trim().is_empty() { plan.name.clone() } else { title };
     let inst = create_instance(name, plan.mc.clone(), plan.loader.clone(), plan.loader_version.clone())?;
-    if let Err(err) = fill_pack(&app, &inst, &pack, &plan).await {
+    if let Err(err) = fill_pack(&app, &inst, &pack, &plan, false).await {
         // A half-made instance is no use, and it holds nothing of the player's yet.
         let _ = std::fs::remove_dir_all(instance_dir(&inst.id)?);
         return Err(err);
     }
+    if key.is_none() && !pick.id.is_empty() {
+        record_pack(&inst.id, &project, &pick.id, &pick.version, &plan);
+    }
     progress(&app, &inst.id, "Ready", 0, 0);
+    Ok(PackResult { instance: inst, skipped: plan.skipped })
+}
+
+// ---------------------------------------------------------------- modpack updates
+
+/// Where an instance's modpack came from: its Modrinth project and version, the pack's name, and the files the pack
+/// put in the instance (so an update replaces only those and leaves anything you added).
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct PackOrigin {
+    project: String,
+    version_id: String,
+    version: String,
+    name: String,
+    files: Vec<String>,
+}
+
+fn origin_path(instance: &str) -> Result<PathBuf, String> {
+    Ok(instance_dir(instance)?.join("pack.json"))
+}
+
+fn record_pack(instance: &str, project: &str, version_id: &str, version: &str, plan: &Plan) {
+    if let Ok(path) = origin_path(instance) {
+        let _ = write_json(&path, &PackOrigin {
+            project: project.into(),
+            version_id: version_id.into(),
+            version: version.into(),
+            name: plan.name.clone(),
+            files: plan.files.iter().map(|f| f.path.clone()).collect(),
+        });
+    }
+}
+
+/// The newest version of a pack worth offering: the newest release, else the newest of any kind.
+async fn newest_pack(project: &str) -> Result<(Value, Vec<Value>), String> {
+    let list = mr_get(&format!("{MODRINTH}/project/{project}/version"), &[]).await?;
+    let list = list.as_array().cloned().unwrap_or_default();
+    let v = list.iter().find(|v| text(v, "version_type") == "release").or(list.first()).cloned().ok_or("This modpack has no versions any more.")?;
+    Ok((v, list))
+}
+
+#[derive(Serialize)]
+pub struct PackStatus {
+    linked: bool,
+    name: String,
+    current: String,
+    latest: String,
+    newer: bool,
+}
+
+/// Whether the instance came from a Modrinth modpack, and whether that pack has a newer version.
+#[tauri::command]
+pub async fn pack_status(instance: String) -> Result<PackStatus, String> {
+    let Some(o) = read_json::<PackOrigin>(&origin_path(&instance)?) else {
+        return Ok(PackStatus { linked: false, name: String::new(), current: String::new(), latest: String::new(), newer: false });
+    };
+    let (newest, list) = newest_pack(&o.project).await?;
+    let latest_id = text(&newest, "id");
+    // Modrinth lists newest first: newer means it comes before the installed one (or the installed one is gone).
+    let at = |id: &str| list.iter().position(|v| text(v, "id") == id);
+    let newer = latest_id != o.version_id && match (at(&latest_id), at(&o.version_id)) {
+        (Some(a), Some(b)) => a < b,
+        _ => true,
+    };
+    Ok(PackStatus { linked: true, name: o.name, current: o.version, latest: text(&newest, "version_number"), newer })
+}
+
+/// Updates a modpack instance to the pack's newest version: worlds are backed up first, the old version's files that
+/// the new one dropped are removed, new and changed files come in, mods you switched off stay off, and your own
+/// options and server list are kept. Mods you added yourself aren't touched.
+#[tauri::command]
+pub async fn pack_update(app: AppHandle, instance: String) -> Result<PackResult, String> {
+    if crate::mc::is_running(&instance) {
+        return Err("Close Minecraft before updating the modpack.".into());
+    }
+    let o: PackOrigin = read_json(&origin_path(&instance)?).ok_or("This instance isn't linked to a modpack.")?;
+    let (newest, _) = newest_pack(&o.project).await?;
+    let files = newest.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
+    let f = files.iter().find(|f| f.get("primary").and_then(Value::as_bool) == Some(true)).or(files.first()).ok_or("That version has no file.")?;
+    let pack = root().join("cache").join("modpacks").join(safe_file(&text(f, "filename"))?);
+    let job = Job { url: text(f, "url"), path: pack.clone(), sha1: f.pointer("/hashes/sha1").and_then(Value::as_str).map(String::from), size: f.get("size").and_then(Value::as_u64) };
+    progress(&app, &instance, "Downloading the update", 0, 0);
+    if !net::present(&job) {
+        net::fetch(&job).await?;
+    }
+    let plan = mr_plan(&serde_json::from_slice::<Value>(&zip_entry(&pack, "modrinth.index.json")?).map_err(e)?)?;
+    if plan.mc.is_empty() {
+        return Err("This modpack version doesn't say which Minecraft version it's for.".into());
+    }
+    progress(&app, &instance, "Backing up worlds", 0, 0);
+    let id = instance.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || crate::backups::auto(&id)).await;
+
+    let game = game_dir(&instance)?;
+    let new_paths: HashSet<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
+    for old in &o.files {
+        if new_paths.contains(old.as_str()) {
+            continue;
+        }
+        if let Ok(rel) = safe_rel(old) {
+            let _ = std::fs::remove_file(game.join(rel));
+            let _ = std::fs::remove_file(game.join(format!("{rel}.disabled")));
+        }
+    }
+    // Pack files you switched off: remember them, so the new copy is switched off too.
+    let off: Vec<String> = plan
+        .files
+        .iter()
+        .filter_map(|f| safe_rel(&f.path).ok())
+        .filter(|rel| game.join(format!("{rel}.disabled")).exists())
+        .map(String::from)
+        .collect();
+    let mut inst = load_instance(&instance)?;
+    if plan.mc != inst.version || plan.loader != inst.loader || plan.loader_version != inst.loader_version {
+        inst.version = plan.mc.clone();
+        inst.loader = plan.loader.clone();
+        inst.loader_version = plan.loader_version.clone();
+        inst.profile = String::new(); // the next Play sets up the new game version
+        crate::mc::save_instance(&inst)?;
+    }
+    fill_pack(&app, &inst, &pack, &plan, true).await?;
+    for rel in off {
+        let on = game.join(&rel);
+        let disabled = game.join(format!("{rel}.disabled"));
+        if on.exists() {
+            let _ = std::fs::remove_file(&disabled);
+            let _ = std::fs::rename(&on, &disabled);
+        }
+    }
+    record_pack(&instance, &o.project, &text(&newest, "id"), &text(&newest, "version_number"), &plan);
+    progress(&app, &instance, "Ready", 0, 0);
     Ok(PackResult { instance: inst, skipped: plan.skipped })
 }

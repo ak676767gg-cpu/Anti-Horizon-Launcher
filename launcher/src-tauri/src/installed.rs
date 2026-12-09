@@ -432,6 +432,11 @@ pub async fn check_updates(instance: String) -> Result<Vec<Update>, String> {
 #[tauri::command]
 pub async fn update_mods(instance: String, files: Vec<String>) -> Result<usize, String> {
     let base = game_dir(&instance)?;
+    // Played worlds get a backup before their mods change.
+    {
+        let id = instance.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || crate::backups::auto(&id)).await;
+    }
     let only: HashSet<String> = files.into_iter().collect();
     let local = local_files(base.clone()).await?;
     let list = newer(&instance, &local, Some(&only)).await?;

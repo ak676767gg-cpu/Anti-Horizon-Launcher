@@ -22,7 +22,7 @@ use std::collections::HashMap;
 const SERVICE: &str = "https://cosmetics.anti-horizon.com";
 const CERTIFICATES: &str = "https://api.minecraftservices.com/player/certificates";
 
-fn service() -> String {
+pub(crate) fn service() -> String {
     // The development copy can be pointed at a local copy of the service; releases always use the real one.
     #[cfg(debug_assertions)]
     if let Ok(url) = std::env::var("AH_COSMETICS") {

@@ -67,25 +67,91 @@ const Preview3D = (() => {
 
   // ---------------------------------------------------------------- the player and the cosmetics
 
-  function player(batches, skinTex, slim, t) {
+  /** Draws the player, posed (an emote blended in, if one plays); returns the body's and head's matrices. */
+  function player(batches, skinTex, slim, t, play, seconds) {
     const base = batches.get(skinTex, 0);
     const swing = Math.sin(t * 0.067) * 0.05, out = Math.cos(t * 0.09) * 0.05 + 0.05;
+    const P = posed(play, seconds, swing, out);
+    const M = (q) => chain(T(q.p[0], q.p[1], q.p[2]), RZ(q.r[2]), RY(q.r[1]), RX(q.r[0]));
     const aw = slim ? 3 : 4;
     const parts = [
       // matrix, box, inner uv, outer uv
-      [I(), [-4, -8, -4, 8, 8, 8], [0, 0], [32, 0], 0.5], // head + hat
-      [I(), [-4, 0, -2, 8, 12, 4], [16, 16], [16, 32], 0.25], // body + jacket
-      [chain(T(-5, 2, 0), RX(swing), RZ(out)), [slim ? -2 : -3, -2, -2, aw, 12, 4], [40, 16], [40, 32], 0.25], // right arm
-      [chain(T(5, 2, 0), RX(-swing), RZ(-out)), [-1, -2, -2, aw, 12, 4], [32, 48], [48, 48], 0.25], // left arm
-      [T(-1.9, 12, 0), [-2, 0, -2, 4, 12, 4], [0, 16], [0, 32], 0.25], // right leg
-      [T(1.9, 12, 0), [-2, 0, -2, 4, 12, 4], [16, 48], [0, 48], 0.25], // left leg
+      [M(P.head), [-4, -8, -4, 8, 8, 8], [0, 0], [32, 0], 0.5], // head + hat
+      [M(P.body), [-4, 0, -2, 8, 12, 4], [16, 16], [16, 32], 0.25], // body + jacket
+      [M(P.rightArm), [slim ? -2 : -3, -2, -2, aw, 12, 4], [40, 16], [40, 32], 0.25], // right arm
+      [M(P.leftArm), [-1, -2, -2, aw, 12, 4], [32, 48], [48, 48], 0.25], // left arm
+      [M(P.rightLeg), [-2, 0, -2, 4, 12, 4], [0, 16], [0, 32], 0.25], // right leg
+      [M(P.leftLeg), [-2, 0, -2, 4, 12, 4], [16, 48], [0, 48], 0.25], // left leg
     ];
     const outer = batches.get(skinTex, 0);
     for (const [m, [x, y, z, w, h, d], [u, v], [ou, ov], grow] of parts) {
       skinBox(base, mul(FLIP, m), x, y, z, w, h, d, u, v);
       skinBox(outer, mul(FLIP, m), x, y, z, w, h, d, ou, ov, grow);
     }
+    return { body: mul(FLIP, M(P.body)), head: mul(FLIP, M(P.head)) };
   }
+
+  // ---------------------------------------------------------------- emotes
+  // Played exactly as the client mod plays them (Emotes.java), from the same emotes.json: keys eased into each other,
+  // blended in over a quarter second and out over 0.3.
+  const FADE_IN = 0.25, FADE_OUT = 0.3;
+
+  function emoteValue(e, ch, t) {
+    let before = null, after = null;
+    for (const k of e.keys) {
+      if (!(ch in k)) continue;
+      if (k.t <= t) before = k;
+      else { after = k; break; }
+    }
+    const v = (k) => (Array.isArray(k[ch]) ? k[ch] : [k[ch]]);
+    if (!before && !after) return null;
+    if (!before) return v(after);
+    if (!after) return v(before);
+    const f = smooth((t - before.t) / (after.t - before.t));
+    const a = v(before), b = v(after);
+    return a.map((x, i) => x + (b[i] - x) * f);
+  }
+
+  /** Each part's place (pixels) and turn (radians, x y z): standing still, with the emote playing blended in. */
+  function posed(play, seconds, swing, out) {
+    const P = {
+      head: { p: [0, 0, 0], r: [0, 0, 0] },
+      body: { p: [0, 0, 0], r: [0, 0, 0] },
+      rightArm: { p: [-5, 2, 0], r: [swing, 0, out] },
+      leftArm: { p: [5, 2, 0], r: [-swing, 0, -out] },
+      rightLeg: { p: [-1.9, 12, 0], r: [0, 0, 0] },
+      leftLeg: { p: [1.9, 12, 0], r: [0, 0, 0] },
+    };
+    if (!play) return P;
+    const e = play.emote, age = seconds - play.start;
+    let w = smooth(age / FADE_IN);
+    if (!e.loop) w *= smooth((e.length - age) / FADE_OUT);
+    if (play.stopped) w *= 1 - smooth((seconds - play.stopped) / FADE_OUT);
+    if (w <= 0) return P;
+    const t = e.loop ? age % e.length : Math.min(age, e.length);
+    for (const [name, part] of Object.entries(P)) {
+      const r = emoteValue(e, name, t);
+      if (r) part.r = part.r.map((v, i) => v + (deg(r[i]) - v) * w);
+      const o = emoteValue(e, `${name}Pos`, t);
+      if (o) part.p = part.p.map((v, i) => v + o[i] * w);
+    }
+    const lean = emoteValue(e, "lean", t);
+    if (lean) {
+      // Bends forward at the hips: the body turns there, and the head and arms go with it.
+      const a = deg(lean[0]) * w, down = 1 - Math.cos(a), fwd = Math.sin(a);
+      for (const [name, dist] of [["body", 12], ["head", 12], ["rightArm", 10], ["leftArm", 10]]) {
+        P[name].r[0] += a;
+        P[name].p[1] += dist * down;
+        P[name].p[2] -= dist * fwd;
+      }
+    }
+    const bob = emoteValue(e, "bob", t);
+    if (bob) for (const part of Object.values(P)) part.p[1] += bob[0] * w;
+    return P;
+  }
+
+  // What's worn moves with the body and the head (both are FLIP standing still).
+  let BODY = FLIP, HEAD = FLIP;
 
   // The cape, as the client mod draws it (CosmeticsLayer.java): hung 2 pixels behind the body and swung like
   // Minecraft's, the inside and edges still, the outside the sharp face picture with a second copy over it that turns
@@ -110,7 +176,7 @@ const Preview3D = (() => {
     if (!sheet || !face || !f) return;
     // The game swings it from the player's movement; here it sways gently.
     const lean = 5 + Math.sin(t * 0.05) * 3, lean2 = Math.sin(t * 0.031) * 5;
-    const m = chain(FLIP, T(0, 0, 2), RX(deg(6 + lean / 2)), RZ(deg(lean2 / 2)), RY(deg(180 - lean2 / 2)));
+    const m = chain(BODY, T(0, 0, 2), RX(deg(6 + lean / 2)), RZ(deg(lean2 / 2)), RY(deg(180 - lean2 / 2)));
     const U = (u) => u / 64, V = (v) => v / 32;
     const r = (u, v, w, h) => [[U(u), V(v)], [U(u + w), V(v)], [U(u + w), V(v + h)], [U(u), V(v + h)]];
     const sb = batches.get(sheet, 0);
@@ -149,7 +215,7 @@ const Preview3D = (() => {
   function liveCape(batches, sheet, face, crop, t) {
     if (!sheet || !face) return;
     const lean = 5 + Math.sin(t * 0.05) * 3, lean2 = Math.sin(t * 0.031) * 5;
-    const m = chain(FLIP, T(0, 0, 2), RX(deg(6 + lean / 2)), RZ(deg(lean2 / 2)), RY(deg(180 - lean2 / 2)));
+    const m = chain(BODY, T(0, 0, 2), RX(deg(6 + lean / 2)), RZ(deg(lean2 / 2)), RY(deg(180 - lean2 / 2)));
     const U = (u) => u / 64, V = (v) => v / 32;
     const r = (u, v, w, h) => [[U(u), V(v)], [U(u + w), V(v)], [U(u + w), V(v + h)], [U(u), V(v + h)]];
     const sb = batches.get(sheet, 0);
@@ -173,7 +239,7 @@ const Preview3D = (() => {
     const pulse = 0.78 + 0.22 * Math.sin(t * 0.12);
     const rate = 0.07, beat = 3;
     for (const side of [-1, 1]) {
-      let m = chain(FLIP, T(side * 1.5, 2.0, 2.4));
+      let m = chain(BODY, T(side * 1.5, 2.0, 2.4));
       for (let k = 0; k < 3; k++) {
         const yaw = REST[k][0], roll = REST[k][1] + Math.sin(t * rate - k * 0.7) * beat * (k === 0 ? 1 : 0.7);
         if (k > 0) m = mul(m, T(side * PIECES[k - 1][0], 0, 0));
@@ -290,26 +356,26 @@ const Preview3D = (() => {
     if (!tex || !item) return;
     const kind = item.kind || item.id;
     if (kind === "halo") {
-      torus(batches.get(tex, 2), chain(FLIP, T(0, -11.6 + Math.sin(t * 0.08) * 0.35, 0)), 4.4, 0.55);
+      torus(batches.get(tex, 2), chain(HEAD, T(0, -11.6 + Math.sin(t * 0.08) * 0.35, 0)), 4.4, 0.55);
     } else if (kind === "accretion") {
-      flatRing(batches.get(tex, 2), chain(FLIP, T(0, -4.5, 0), RX(deg(18)), RZ(deg(-9)), RY(deg(t * 1.8))), 11, 6.6);
+      flatRing(batches.get(tex, 2), chain(HEAD, T(0, -4.5, 0), RX(deg(18)), RZ(deg(-9)), RY(deg(t * 1.8))), 11, 6.6);
     } else if (kind === "orbit") {
       const b = batches.get(tex, 0);
       PLANETS.forEach(([size, r, tx, tz, speed, phase], i) => {
-        const m = chain(FLIP, T(0, -5, 0), RX(deg(tx)), RZ(deg(tz)), RY(deg(phase + t * speed)), T(r, 0, 0), RY(deg(t * 4)), RX(deg(t * 2.5)));
+        const m = chain(HEAD, T(0, -5, 0), RX(deg(tx)), RZ(deg(tz)), RY(deg(phase + t * speed)), T(r, 0, 0), RY(deg(t * 4)), RX(deg(t * 2.5)));
         box(b, m, [-size, -size, -size, size, size, size], [(i * 8) / 32, 0, (i * 8 + 8) / 32, 1]);
       });
     } else if (kind === "stars") {
       const b = batches.get(tex, 2);
       for (let i = 0; i < STARS; i++) {
         const size = 1.9 * (0.75 + 0.3 * Math.sin(t * 0.22 + i * 1.9));
-        const m = chain(FLIP, T(0, -9.8 + Math.sin(t * 0.07 + i) * 0.35, 0), RY(deg(t * 1.2 + (i * 360) / STARS)), T(5.4, 0, 0), RY(deg(-t * 1.2 - (i * 360) / STARS)));
+        const m = chain(HEAD, T(0, -9.8 + Math.sin(t * 0.07 + i) * 0.35, 0), RY(deg(t * 1.2 + (i * 360) / STARS)), T(5.4, 0, 0), RY(deg(-t * 1.2 - (i * 360) / STARS)));
         const tw = 0.7 + 0.3 * Math.sin(t * 0.3 + i * 2.3);
         b.quad(m, [-size, -size, 0], [size, -size, 0], [size, size, 0], [-size, size, 0], [0, 0], [1, 0], [1, 1], [0, 1], [0, 0, -1], tw);
         b.quad(m, [0, -size, -size], [0, -size, size], [0, size, size], [0, size, -size], [0, 0], [1, 0], [1, 1], [0, 1], [1, 0, 0], tw);
       }
     } else if (kind === "singularity") {
-      const at = chain(FLIP, T(0, -14.2 + Math.sin(t * 0.06) * 0.4, 0));
+      const at = chain(HEAD, T(0, -14.2 + Math.sin(t * 0.06) * 0.4, 0));
       if (extra.core) sphere(batches.get(extra.core, 0), at, 1.7);
       if (extra.ring) {
         const rb = batches.get(extra.ring, 2);
@@ -321,7 +387,7 @@ const Preview3D = (() => {
       const solid = batches.get(tex, 0), light = batches.get(tex, 2);
       for (const bx of item.boxes || []) {
         const [px, py, pz] = bx.p || [0, 0, 0], [rx, ry, rz] = bx.r || [0, 0, 0];
-        const m = chain(FLIP, T(px, py, pz), RZ(deg(rz)), RY(deg(ry)), RX(deg(rx)), T(-px, -py, -pz));
+        const m = chain(HEAD, T(px, py, pz), RZ(deg(rz)), RY(deg(ry)), RX(deg(rx)), T(-px, -py, -pz));
         box(bx.glow ? light : solid, m, bx.b, bx.uv.map((v) => v / 32), bx.glow ? 0.85 + 0.15 * Math.sin(t * 0.15) : 1);
       }
     }
@@ -413,6 +479,24 @@ const Preview3D = (() => {
       return null;
     }
 
+    /** Plays an emote (from emotes.json); the same looping one again stops it. */
+    play(emote) {
+      const now = (performance.now() - this.started) / 1000;
+      const em = this.emote;
+      if (em && !em.stopped && em.emote === emote && emote.loop) em.stopped = now;
+      else {
+        this.emote = { emote, start: now, stopped: 0 };
+        // Turn round to face the viewer, a little to the side.
+        this.spin = false;
+        this.turnTo = 25;
+      }
+    }
+
+    /** The emote playing now (not stopping), or null. */
+    playing() {
+      return this.emote && !this.emote.stopped ? this.emote.emote : null;
+    }
+
     set(skin, slim, look) {
       this.skin = skin;
       this.slim = !!slim;
@@ -425,6 +509,7 @@ const Preview3D = (() => {
         drag = { x: ev.clientX, y: ev.clientY, yaw: this.yaw, pitch: this.pitch };
         this.canvas.setPointerCapture(ev.pointerId);
         this.spin = false;
+        this.turnTo = null;
       });
       this.canvas.addEventListener("pointermove", (ev) => {
         if (!drag) return;
@@ -449,16 +534,22 @@ const Preview3D = (() => {
       const tex = (kind, id, smooth = true) => (id ? this.texture(`${this.base}${kind}/${id}.png`, smooth) : null);
       const groups = new Map();
       const batches = { get: (tx, mode) => { const k = `${mode}|${this.textureKey(tx)}`; if (!groups.has(k)) groups.set(k, new Batch(tx, mode)); return groups.get(k); } };
-      player(batches, skin, this.slim, t);
+      const seconds = (performance.now() - this.started) / 1000;
+      const em = this.emote;
+      if (em && ((!em.emote.loop && seconds - em.start > em.emote.length) || (em.stopped && seconds - em.stopped > FADE_OUT))) {
+        this.emote = null;
+        this.onEmoteEnd?.();
+      }
+      ({ body: BODY, head: HEAD } = player(batches, skin, this.slim, t, this.emote, seconds));
       const clip = this.clips[L.cape];
       const playing = clip ? this.video(clip.video) : null;
       if (clip) liveCape(batches, tex("cape", L.cape), playing || tex("cape", `${L.cape}-face`), playing ? clip.crop : [0, 0, 1, 1], t);
       else cape(batches, tex("cape", L.cape), L.cape ? tex("cape", `${L.cape}-face`) : null, this.flows[L.cape], t, (performance.now() - this.started) / 1000);
-      if (this.rigged.has(L.wings)) rigWings(batches, this.rig(L.wings), tex("wings", L.wings, false), FLIP, (performance.now() - this.started) / 1000, this.flying);
+      if (this.rigged.has(L.wings)) rigWings(batches, this.rig(L.wings), tex("wings", L.wings, false), BODY, (performance.now() - this.started) / 1000, this.flying);
       else wings(batches, tex("wings", L.wings, false), this.glowing.has(L.wings) ? tex("wings", `${L.wings}-glow`, false) : null, t);
       const item = this.heads[L.head] || (L.head ? { id: L.head } : null);
       const pixel = item && item.kind === "model" || item?.kind === "orbit";
-      if (item?.kind === "rig") rigDraw(batches, this.rig(`head/${L.head}`), tex("head", L.head, false), FLIP, (performance.now() - this.started) / 1000, "idle");
+      if (item?.kind === "rig") rigDraw(batches, this.rig(`head/${L.head}`), tex("head", L.head, false), HEAD, (performance.now() - this.started) / 1000, "idle");
       else head(batches, item, tex("head", L.head, !pixel), item?.kind === "singularity" ? { core: tex("head", `${L.head}-core`), ring: tex("head", `${L.head}-ring`) } : {}, t);
 
       const dist = 96 / this.zoom;
@@ -527,7 +618,11 @@ const Preview3D = (() => {
       let last = performance.now();
       const frame = (now) => {
         if (!this.canvas.isConnected) return;
-        if (this.spin) this.yaw += ((now - last) / 1000) * 14;
+        if (this.turnTo != null) {
+          const d = ((((this.turnTo - this.yaw) % 360) + 540) % 360) - 180;
+          this.yaw += d * Math.min(1, ((now - last) / 1000) * 6);
+          if (Math.abs(d) < 0.5) this.turnTo = null;
+        } else if (this.spin) this.yaw += ((now - last) / 1000) * 14;
         last = now;
         this.draw((now - this.started) / 50);
         requestAnimationFrame(frame);

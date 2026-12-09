@@ -335,6 +335,7 @@ function show(view) {
   else if (view === "skins") enterSkins();
   else if (view === "cosmetics") enterCosmetics();
   else if (view === "settings") renderSettings();
+  else if (view === "shots") renderShots();
 }
 
 // ---------------------------------------------------------------- play
@@ -1430,6 +1431,7 @@ function renderSettings() {
   $("#s-java").value = s.java_path;
   $("#s-jvm").value = s.jvm_args;
   memLabel();
+  renderStorage();
 }
 
 function memLabel() {
@@ -1789,6 +1791,8 @@ function wire() {
   document.addEventListener("click", () => closeAcctMenu());
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeAcctMenu(); });
   $("#import-pack").addEventListener("click", () => $("#import-file").click());
+  $("#join-code").addEventListener("click", openCodeDialog);
+  $("#code-form").addEventListener("submit", lookUpCode);
   $("#import-file").addEventListener("change", importPack);
   $("#skin-file").addEventListener("change", pickSkin);
   $("#skin-pack-file").addEventListener("change", importSkinPack);
@@ -2261,9 +2265,10 @@ function size(n) {
 }
 
 async function openInstance(id) {
-  Object.assign(ins, { id, tab: "content", kind: "all", query: "", page: 0, rel: "", items: [] });
+  Object.assign(ins, { id, tab: "content", kind: "all", query: "", page: 0, rel: "", items: [], pack: null, openWorld: "", shareCode: null });
   $("#dlg-inst").showModal();
   renderInst();
+  loadPackStatus();
   await loadInstContent();
   if (ins.tab === "content") renderInst();
 }
@@ -2293,7 +2298,8 @@ function renderInst() {
   if (ins.tab === "content") renderContent(box);
   else if (ins.tab === "files") renderFiles(box);
   else if (ins.tab === "worlds") renderWorlds(box);
-  else renderShare(box);
+  else if (ins.tab === "share") renderShare(box);
+  else renderOptions(box);
 }
 
 // ---- Content: everything installed, searchable, filtered by kind, a page at a time
@@ -2327,7 +2333,7 @@ function renderContent(box) {
     ? h("div", { class: "ilist" }, ...shown.map(contentRow))
     : empty(!ins.items.length ? "Nothing installed in this instance yet." : q ? "Nothing matches." : `No ${(IKIND[ins.kind] || "content").toLowerCase()} in this instance.`,
         !ins.items.length ? "Add content" : null, () => add.click());
-  box.replaceChildren(...[h("div", { class: "ibar" }, search, sort, add), chips, rows, pager(pages, box)].filter(Boolean));
+  box.replaceChildren(...[packBanner(), h("div", { class: "ibar" }, search, sort, add), chips, rows, pager(pages, box)].filter(Boolean));
 }
 
 function contentRow(x) {
@@ -2421,13 +2427,18 @@ async function renderWorlds(box) {
   }
   if (ins.tab !== "worlds") return;
   if (!list.length) return box.replaceChildren(empty("No worlds yet. Make one in Singleplayer and it shows up here."));
-  box.replaceChildren(h("div", { class: "wgrid" }, ...list.map((w) => h("article", { class: "world" },
+  const open = list.find((w) => w.id === ins.openWorld);
+  const backups = open ? await backupList(open, box) : null;
+  if (ins.tab !== "worlds") return;
+  box.replaceChildren(h("div", { class: "wgrid" }, ...list.map((w) => h("article", { class: w === open ? "world is-open" : "world" },
     thumb(w.icon, w.id, "thumb-lg"),
     h("div", { class: "world-main" }, h("h3", {}, w.id),
       h("p", {}, [w.modified ? `Played ${whenAgo(w.modified)}` : "", w.packs ? `${w.packs} data pack${w.packs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "))),
     h("div", { class: "world-tools" },
+      h("button", { class: w === open ? "tool is-on" : "tool", title: "Backups", "aria-label": `Backups of ${w.id}`, "aria-expanded": String(w === open), onclick: () => toggleBackups(w, box) }, icon("history")),
       h("button", { class: "tool", title: "Open folder", "aria-label": `Open ${w.id}'s folder`, onclick: () => invoke("open_world", { instance: ins.id, id: w.id }).catch(fail) }, icon("folder")),
-      h("button", { class: "tool tool-bad", title: "Delete", "aria-label": `Delete ${w.id}`, onclick: () => deleteWorld(w, box) }, icon("trash")))))));
+      h("button", { class: "tool tool-bad", title: "Delete", "aria-label": `Delete ${w.id}`, onclick: () => deleteWorld(w, box) }, icon("trash"))),
+    w === open ? backups : null))));
 }
 
 async function deleteWorld(w, box) {
@@ -2453,7 +2464,8 @@ function renderShare(box) {
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: ins.exportConfig, onchange: (ev) => (ins.exportConfig = ev.target.checked) }),
       h("span", {}, "Include settings: the config folder, video options and server list")),
     h("button", { class: "btn btn-gold btn-lg", disabled: ins.exporting, onclick: () => exportPack(box) }, icon("download"), ins.exporting ? "Saving" : "Export .mrpack"),
-    h("p", { class: "share-note" }, "Worlds aren't included. Mods from Modrinth are listed by their download link; anything else goes inside the file.")));
+    h("p", { class: "share-note" }, "Worlds aren't included. Mods from Modrinth are listed by their download link; anything else goes inside the file."),
+    shareCodeBox(box)));
 }
 
 async function exportPack(box) {
@@ -2493,7 +2505,7 @@ const cos = {
   catalog: null, saved: {}, look: {}, name: null, tab: "cape", busy: false, error: "", skin: "", slim: false, viewer: null,
   owned: [], store: null,
 };
-const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"], ["presets", "Presets"]];
+const COS_TABS = [["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"], ["emotes", "Emotes"], ["presets", "Presets"]];
 // Collection names come with the catalog; cos.set picks one per tab.
 const cosSet = {};
 const STORE_URL = "https://anti-horizon.com/store/";
@@ -2580,6 +2592,7 @@ async function enterCosmetics() {
     cos.slim = false;
   }
   cos.presets = await invoke("presets_list").catch(() => cos.presets || []);
+  cos.emotes = cos.emotes || (await fetch("cosmetics/emotes.json").then((r) => r.json()).then((j) => j.emotes).catch(() => []));
   cos.busy = false;
   renderCosmetics();
 }
@@ -2625,6 +2638,7 @@ function renderCosmetics(keepStage) {
     stage = h("div", { class: "skin-stage cos-stage" }, canvas, fly, h("span", { class: "cos-hint" }, "Drag to turn"));
     try {
       cos.viewer = new Preview3D.Viewer(canvas, { catalog: cos.catalog, video: clipUrl });
+      cos.viewer.onEmoteEnd = () => { if (cos.tab === "emotes") renderCosmetics(true); };
       cos.viewer.set(cos.skin, cos.slim, cos.look);
       cos.viewer.run();
     } catch {
@@ -2683,10 +2697,21 @@ function renderCosmetics(keepStage) {
       const n = items.filter((x) => x.set === c.set).length;
       return [h("div", { class: "cos-set" }, h("strong", {}, setName(c.set)), h("small", {}, `${n} ${cos.tab === "head" ? "hats" : "wings"}`)), card1];
     }));
-  const note = h("p", { class: "cos-note" }, cos.tab === "cape"
+  const note = h("p", { class: "cos-note" }, cos.tab === "emotes"
+    ? "Free for everyone. In game, hold G and point at one; others with the Anti-Horizon client on the server see it."
+    : cos.tab === "cape"
     ? "Free. Seen by everyone who plays with the Anti-Horizon client, on any server."
     : h("span", {}, "Seen by everyone who plays with the Anti-Horizon client. Some are free; others are in the ", h("a", { href: "#", onclick: (e) => { e.preventDefault(); invoke("open_url", { url: STORE_URL }).catch(() => {}); } }, "store"), "."));
-  body.replaceChildren(left, h("div", { class: "skin-right" }, tabs, h("div", { class: "skin-pane" }, cos.tab === "presets" ? presetsPane() : grid), cos.tab === "presets" ? null : note));
+  body.replaceChildren(left, h("div", { class: "skin-right" }, tabs, h("div", { class: "skin-pane" }, cos.tab === "presets" ? presetsPane() : cos.tab === "emotes" ? emotesPane() : grid), cos.tab === "presets" ? null : note));
+}
+
+/** The Emotes tab: each emote plays on the preview, as it does in game. */
+function emotesPane() {
+  const now = cos.viewer?.playing();
+  return h("div", { class: "emote-grid" }, ...(cos.emotes || []).map((e) => h("button", {
+    class: now === e ? "emote-card is-playing" : "emote-card", type: "button", "aria-pressed": String(now === e),
+    onclick: () => { cos.viewer?.play(e); renderCosmetics(true); },
+  }, h("strong", {}, e.name), h("small", {}, now === e && e.loop ? "Click to stop" : e.loop ? "Keeps going" : `${e.length} s`))));
 }
 
 // ---------------------------------------------------------------- the Skins tab
@@ -2986,4 +3011,388 @@ async function faceOf(url) {
   } catch {
     return "";
   }
+}
+
+// ---- Options: this instance's memory, its mod sets, and its modpack
+
+async function renderOptions(box) {
+  const inst = insInst();
+  const [advice, sets] = await Promise.all([
+    invoke("memory_advice", { instance: ins.id }).catch(() => null),
+    invoke("list_sets", { instance: ins.id }).catch(() => []),
+  ]);
+  if (ins.tab !== "options") return;
+  const parts = [];
+
+  // Memory: the instance's own amount, or the Settings one, with a suggestion from its mods.
+  if (advice) {
+    const own = advice.current > 0;
+    const max = Math.min(32768, Math.max(2048, Math.floor(((advice.system || 8192) - 2048) / 512) * 512));
+    const gb = (mb) => `${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} GB`;
+    const out = h("output", {}, gb(own ? advice.current : advice.default));
+    const slider = h("input", {
+      type: "range", min: "1024", max: String(max), step: "512", value: String(own ? advice.current : advice.default), disabled: !own, "aria-label": "Memory for this instance",
+      oninput: (ev) => { out.textContent = gb(Number(ev.target.value)); },
+      onchange: (ev) => invoke("set_instance_memory", { instance: ins.id, memoryMb: Number(ev.target.value) }).then(() => toast(`${inst.name} gets ${gb(Number(ev.target.value))}.`)).catch(fail),
+    });
+    const why = [`${advice.mods} mod${advice.mods === 1 ? "" : "s"}`, advice.shaders ? "shader packs" : "", advice.system ? `${Math.round(advice.system / 1024)} GB in this PC` : ""].filter(Boolean).join(", ");
+    parts.push(h("section", { class: "opt" },
+      h("div", { class: "opt-head" }, h("h3", {}, "Memory"),
+        h("label", { class: "switch", title: "Its own amount" },
+          h("input", { type: "checkbox", checked: own, "aria-label": "Give this instance its own amount",
+            onchange: async (ev) => {
+              const mb = ev.target.checked ? advice.recommended : 0;
+              try { await invoke("set_instance_memory", { instance: ins.id, memoryMb: mb }); } catch (err) { fail(err); }
+              renderOptions(box);
+            } }), h("span"))),
+      h("p", { class: "opt-note" }, own ? "This instance has its own amount." : `Uses the amount in Settings (${gb(advice.default)}). Switch on to give it its own.`),
+      h("div", { class: "range" }, slider, out),
+      h("div", { class: "opt-tip" },
+        h("span", {}, `Suggested: ${gb(advice.recommended)}`, h("small", {}, ` for ${why}`)),
+        h("button", { class: "btn-text", type: "button", disabled: own && advice.current === advice.recommended,
+          onclick: async () => {
+            try { await invoke("set_instance_memory", { instance: ins.id, memoryMb: advice.recommended }); toast(`${inst.name} gets ${gb(advice.recommended)}.`); } catch (err) { fail(err); }
+            renderOptions(box);
+          } }, "Use this"))));
+  }
+
+  // Mod sets: groups of mods switched on together.
+  const setRows = sets.map((s) => h("div", { class: s.active ? "irow set is-on" : "irow set" },
+    h("div", { class: "irow-main" },
+      h("div", { class: "irow-title" }, h("span", {}, s.name), s.active ? h("span", { class: "kind" }, "On now") : null),
+      h("div", { class: "irow-sub" }, `${s.mods} mod${s.mods === 1 ? "" : "s"}${s.missing ? `, ${s.missing} no longer installed` : ""}`)),
+    h("div", { class: "irow-side" },
+      h("button", { class: "btn btn-line", disabled: s.active, onclick: () => applySet(s, box) }, s.active ? "Switched on" : "Switch to this"),
+      h("button", { class: "tool", title: "Save the mods on now into this set", "aria-label": `Update ${s.name}`, onclick: () => saveSet(s.name, box) }, icon("download")),
+      h("button", { class: "tool tool-bad", title: "Delete set", "aria-label": `Delete ${s.name}`, onclick: () => deleteSet(s, box) }, icon("trash")))));
+  const nameInput = h("input", { placeholder: "PvP, Building, Recording...", maxlength: "32", "aria-label": "New set name" });
+  parts.push(h("section", { class: "opt" },
+    h("div", { class: "opt-head" }, h("h3", {}, "Mod sets")),
+    h("p", { class: "opt-note" }, "Save the mods switched on now as a set, then switch between sets in one click: the set's mods go on and the rest go off. Nothing is deleted."),
+    setRows.length ? h("div", { class: "ilist" }, ...setRows) : null,
+    h("form", { class: "opt-form", onsubmit: (ev) => { ev.preventDefault(); if (nameInput.value.trim()) saveSet(nameInput.value, box); } },
+      nameInput, h("button", { class: "btn btn-line", type: "submit" }, icon("plus"), "Save as a set"))));
+
+  // Modpack: where it came from and whether it has an update.
+  const pack = ins.pack;
+  if (pack?.linked) {
+    parts.push(h("section", { class: "opt" },
+      h("div", { class: "opt-head" }, h("h3", {}, "Modpack")),
+      h("p", { class: "opt-note" }, `${pack.name || "This modpack"}, version ${pack.current}. ${pack.newer ? `Version ${pack.latest} is out.` : "It's up to date."}`),
+      pack.newer ? h("button", { class: "btn btn-gold", disabled: !!ins.packUpdating, onclick: () => updatePack(box) }, icon("download"), ins.packUpdating ? "Updating" : `Update to ${pack.latest}`) : null,
+      pack.newer ? h("p", { class: "opt-note" }, "Your worlds are backed up first. Mods you added yourself, mods you switched off, your video settings and your server list stay as they are.") : null));
+  }
+  box.replaceChildren(h("div", { class: "opts" }, ...parts));
+}
+
+async function saveSet(name, box) {
+  try {
+    await invoke("save_set", { instance: ins.id, name: name.trim() });
+    toast(`Saved ${name.trim()}.`);
+  } catch (err) {
+    fail(err);
+  }
+  renderOptions(box);
+}
+
+async function applySet(s, box) {
+  try {
+    const n = await invoke("apply_set", { instance: ins.id, name: s.name });
+    toast(n ? `${s.name} is on: ${n} mod${n === 1 ? "" : "s"} switched.` : `${s.name} was already on.`);
+  } catch (err) {
+    fail(err);
+  }
+  await loadInstContent();
+  renderOptions(box);
+}
+
+async function deleteSet(s, box) {
+  if (!(await ask(`Delete the set ${s.name}?`, "Only the set goes: its mods stay installed, as they are now.", "Delete"))) return;
+  try {
+    await invoke("delete_set", { instance: ins.id, name: s.name });
+  } catch (err) {
+    fail(err);
+  }
+  renderOptions(box);
+}
+
+async function loadPackStatus() {
+  const id = ins.id;
+  try {
+    const p = await invoke("pack_status", { instance: id });
+    if (ins.id !== id) return;
+    ins.pack = p;
+    if (["content", "options"].includes(ins.tab) && $("#dlg-inst").open) renderInst();
+  } catch {
+    // offline: no update banner this time
+  }
+}
+
+async function updatePack(box) {
+  ins.packUpdating = true;
+  renderInst();
+  try {
+    const result = await invoke("pack_update", { instance: ins.id });
+    toast(`${result.instance.name} is on the newest version.`, "good");
+    if (result.skipped?.length) toast(`Couldn't download ${result.skipped.length} file${result.skipped.length === 1 ? "" : "s"} (the authors only allow CurseForge's own app).`);
+    await refresh();
+  } catch (err) {
+    fail(err);
+  }
+  ins.packUpdating = false;
+  await loadInstContent();
+  await loadPackStatus();
+  renderInst();
+}
+
+function packBanner() {
+  const p = ins.pack;
+  if (!p?.linked || !p.newer) return null;
+  return h("div", { class: "pack-banner" },
+    h("span", {}, `${p.name || "This modpack"} ${p.latest} is out (you have ${p.current}).`),
+    h("button", { class: "btn btn-gold", disabled: !!ins.packUpdating, onclick: () => updatePack($("#inst-body")) }, ins.packUpdating ? "Updating" : "Update"));
+}
+
+// ---- Worlds: backups
+
+async function toggleBackups(w, box) {
+  ins.openWorld = ins.openWorld === w.id ? "" : w.id;
+  renderWorlds(box);
+}
+
+function backupLabel(b) {
+  return { auto: "Before an update", manual: "Backed up by you", restore: "Before a restore" }[b.kind] || "Backup";
+}
+
+async function backupList(w, box) {
+  let list = [];
+  try {
+    list = await invoke("list_backups", { instance: ins.id, world: w.id });
+  } catch (err) {
+    return h("p", { class: "opt-note" }, String(err));
+  }
+  const rows = list.map((b) => h("div", { class: "brow" },
+    icon("history"),
+    h("span", { class: "bname" }, backupLabel(b)),
+    h("span", { class: "fmeta" }, whenAgo(b.created)),
+    h("span", { class: "fmeta" }, size(b.size)),
+    h("button", { class: "btn-text", onclick: () => restoreBackup(w, b, box) }, "Restore"),
+    h("button", { class: "tool tool-bad", title: "Delete backup", "aria-label": "Delete backup", onclick: () => deleteBackup(w, b, box) }, icon("trash"))));
+  return h("div", { class: "backups" },
+    rows.length ? h("div", { class: "blist" }, ...rows) : h("p", { class: "opt-note" }, "No backups of this world yet. The launcher makes one on its own before mods change, for worlds you've played since."),
+    h("button", { class: "btn btn-line", disabled: !!ins.backingUp, onclick: () => backupNow(w, box) }, icon("history"), ins.backingUp ? "Backing up" : "Back up now"));
+}
+
+async function backupNow(w, box) {
+  ins.backingUp = true;
+  renderWorlds(box);
+  try {
+    await invoke("backup_world", { instance: ins.id, world: w.id });
+    toast(`Backed up ${w.id}.`, "good");
+  } catch (err) {
+    fail(err);
+  }
+  ins.backingUp = false;
+  renderWorlds(box);
+}
+
+async function restoreBackup(w, b, box) {
+  if (!(await ask(`Restore ${w.id}?`, `The world goes back to how it was ${whenAgo(b.created)}. The world as it is now is backed up first, so you can undo this.`, "Restore"))) return;
+  try {
+    await invoke("restore_backup", { instance: ins.id, world: w.id, file: b.file });
+    toast(`${w.id} is back to ${whenAgo(b.created)}.`, "good");
+  } catch (err) {
+    fail(err);
+  }
+  renderWorlds(box);
+}
+
+async function deleteBackup(w, b, box) {
+  if (!(await ask("Delete this backup?", `It goes to the ${BIN}.`, "Delete"))) return;
+  try {
+    await invoke("delete_backup", { instance: ins.id, world: w.id, file: b.file });
+  } catch (err) {
+    fail(err);
+  }
+  renderWorlds(box);
+}
+
+// ---- Share with a code, and joining with one
+
+function shareCodeBox(box) {
+  const made = ins.shareCode;
+  return h("div", { class: "share-code" },
+    h("h4", {}, "Or share a code"),
+    h("p", { class: "lede" }, "Makes a 6-letter code your friend types on the Play page (Join with a code). They get the same version, loader and the mods, resource packs and shaders Modrinth has. It works for 7 days."),
+    made
+      ? h("div", { class: "code-made" },
+          h("span", { class: "code" }, `${made.code.slice(0, 3)} ${made.code.slice(3)}`),
+          h("button", { class: "btn btn-line", onclick: () => navigator.clipboard.writeText(made.code).then(() => toast("Code copied.")) }, icon("copy"), "Copy"),
+          made.leftOut?.length ? h("p", { class: "share-note" }, `Not in the code (Modrinth doesn't have them): ${made.leftOut.join(", ")}. Export a .mrpack to share those too.`) : null)
+      : h("button", { class: "btn btn-line", disabled: !!ins.sharing, onclick: () => makeCode(box) }, icon("key"), ins.sharing ? "Making a code" : "Get a share code"));
+}
+
+async function makeCode(box) {
+  ins.sharing = true;
+  renderShare(box);
+  try {
+    ins.shareCode = await invoke("share_create", { instance: ins.id });
+  } catch (err) {
+    fail(err);
+  }
+  ins.sharing = false;
+  if (ins.tab === "share") renderShare(box);
+}
+
+function openCodeDialog() {
+  $("#code-input").value = "";
+  $("#code-found").replaceChildren();
+  $("#dlg-code").showModal();
+}
+
+async function lookUpCode(ev) {
+  ev.preventDefault();
+  const code = $("#code-input").value.replace(/[^a-z0-9]/gi, "").toUpperCase();
+  const out = $("#code-found");
+  if (code.length !== 6) return out.replaceChildren(h("p", { class: "form-error" }, "A code has 6 letters and numbers."));
+  out.replaceChildren(h("p", { class: "wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking it up"));
+  try {
+    const s = await invoke("share_lookup", { code });
+    const loader = { fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge", vanilla: "Vanilla" }[s.loader] || s.loader;
+    out.replaceChildren(
+      h("div", { class: "code-preview" },
+        h("strong", {}, s.name || "Shared instance"),
+        h("span", {}, `Minecraft ${s.version}, ${loader}, ${s.files} file${s.files === 1 ? "" : "s"} from Modrinth${s.from ? `, shared by ${s.from}` : ""}`)),
+      h("button", { class: "btn btn-gold", onclick: () => joinCode(code) }, icon("plus"), "Add this instance"));
+  } catch (err) {
+    out.replaceChildren(h("p", { class: "form-error" }, String(err)));
+  }
+}
+
+async function joinCode(code) {
+  $("#dlg-code").close();
+  toast("Setting up the shared instance...");
+  try {
+    const result = await invoke("share_import", { code });
+    state.selected = result.instance.id;
+    remember("selected", result.instance.id);
+    await refresh();
+    toast(`${result.instance.name} is ready. Press Play.`, "good");
+  } catch (err) {
+    fail(err);
+  }
+}
+
+// ---------------------------------------------------------------- screenshots
+
+const SHOT_BASE = navigator.userAgent.includes("Windows") ? "http://ahshot.localhost" : "ahshot://localhost";
+const shotUrl = (s) => `${SHOT_BASE}/${encodeURIComponent(s.instance)}/${encodeURIComponent(s.file)}`;
+const shots = { list: [], filter: "all", open: null };
+
+async function renderShots() {
+  try {
+    shots.list = await invoke("list_screenshots");
+  } catch (err) {
+    fail(err);
+  }
+  if (state.view !== "shots") return;
+  const box = $("#shots");
+  const names = [...new Map(shots.list.map((s) => [s.instance, s.instance_name])).entries()];
+  if (shots.filter !== "all" && !names.some(([id]) => id === shots.filter)) shots.filter = "all";
+  const shown = shots.list.filter((s) => shots.filter === "all" || s.instance === shots.filter);
+  $("#shots-count").textContent = shots.list.length ? String(shots.list.length) : "";
+  if (!shots.list.length) {
+    return box.replaceChildren(empty("No screenshots yet. Press F2 in game and they show up here, from every instance."));
+  }
+  const chips = names.length > 1
+    ? h("div", { class: "ichips", role: "group", "aria-label": "Instance" },
+        h("button", { class: "chip", type: "button", "aria-pressed": String(shots.filter === "all"), onclick: () => { shots.filter = "all"; renderShots(); } }, "All", h("span", { class: "n" }, String(shots.list.length))),
+        ...names.map(([id, name]) => h("button", { class: "chip", type: "button", "aria-pressed": String(shots.filter === id), onclick: () => { shots.filter = id; renderShots(); } },
+          name, h("span", { class: "n" }, String(shots.list.filter((s) => s.instance === id).length)))))
+    : null;
+  const grid = h("div", { class: "shot-grid" }, ...shown.map((s) => h("figure", { class: "shot" },
+    h("button", { class: "shot-img", type: "button", "aria-label": `Open ${s.file}`, onclick: () => viewShot(s) },
+      h("img", { src: shotUrl(s), alt: "", loading: "lazy", decoding: "async" })),
+    h("figcaption", {},
+      h("span", { class: "shot-meta" }, h("strong", {}, s.instance_name), h("span", {}, whenAgo(s.modified))),
+      h("span", { class: "shot-tools" },
+        h("button", { class: "tool", title: "Copy", "aria-label": "Copy picture", onclick: () => copyShot(s) }, icon("copy")),
+        h("button", { class: "tool", title: `Show in ${FILES}`, "aria-label": `Show in ${FILES}`, onclick: () => invoke("reveal_screenshot", { instance: s.instance, file: s.file }).catch(fail) }, icon("folder")),
+        h("button", { class: "tool tool-bad", title: "Delete", "aria-label": "Delete", onclick: () => deleteShot(s) }, icon("trash")))))));
+  box.replaceChildren(...[chips, grid].filter(Boolean));
+}
+
+function viewShot(s) {
+  invoke("open_screenshot", { instance: s.instance, file: s.file }).catch(fail);
+}
+
+async function copyShot(s) {
+  try {
+    const blob = await (await fetch(shotUrl(s))).blob();
+    const png = blob.type === "image/png" ? blob : await toPng(blob);
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    toast("Copied. Paste it into Discord or anywhere.");
+  } catch (err) {
+    fail(`Couldn't copy it (${err.message || err}).`);
+  }
+}
+
+/** The clipboard takes PNG only: a JPEG goes through a canvas first. */
+async function toPng(blob) {
+  const img = await createImageBitmap(blob);
+  const c = document.createElement("canvas");
+  c.width = img.width;
+  c.height = img.height;
+  c.getContext("2d").drawImage(img, 0, 0);
+  return new Promise((resolve) => c.toBlob(resolve, "image/png"));
+}
+
+async function deleteShot(s) {
+  if (!(await ask("Delete this screenshot?", `It goes to the ${BIN}.`, "Delete"))) return;
+  try {
+    await invoke("delete_screenshot", { instance: s.instance, file: s.file });
+  } catch (err) {
+    fail(err);
+  }
+  renderShots();
+}
+
+// ---------------------------------------------------------------- storage (Settings)
+
+async function renderStorage() {
+  const box = $("#storage");
+  if (!box) return;
+  if (!box.childElementCount) box.replaceChildren(h("p", { class: "wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Adding up what's on disk"));
+  let u;
+  try {
+    u = await invoke("storage_usage");
+  } catch (err) {
+    return box.replaceChildren(h("p", { class: "form-error" }, String(err)));
+  }
+  const shared = u.versions + u.libraries + u.assets + u.java;
+  const top = u.instances.slice(0, 8);
+  const most = Math.max(1, ...top.map((i) => i.total), shared);
+  const bar = (n) => h("span", { class: "sbar" }, h("i", { style: `width:${Math.max(1, Math.round((n / most) * 100))}%` }));
+  const detail = (i) => [["mods", i.mods], ["worlds", i.worlds], ["backups", i.backups], ["screenshots", i.screenshots], ["logs", i.logs]]
+    .filter(([, n]) => n > 1048576).map(([k, n]) => `${k} ${size(n)}`).join(", ");
+  const clean = (what, label, n, note) => h("div", { class: "setting" },
+    h("div", {}, h("span", { class: "label" }, `${label}: ${size(n)}`), h("p", {}, note)),
+    h("button", { class: "btn btn-line", disabled: n === 0, onclick: async () => {
+      try {
+        const freed = await invoke("storage_clean", { what });
+        toast(`Freed ${size(freed)}. It's in the ${BIN}.`, "good");
+      } catch (err) {
+        fail(err);
+      }
+      renderStorage();
+    } }, icon("trash"), "Clear"));
+  box.replaceChildren(
+    h("div", { class: "sused" },
+      ...top.map((i) => h("div", { class: "srow" }, h("span", { class: "sname" }, i.name), bar(i.total), h("span", { class: "ssize" }, size(i.total)),
+        h("span", { class: "sdetail" }, detail(i)))),
+      h("div", { class: "srow" }, h("span", { class: "sname" }, "Shared game files"), bar(shared), h("span", { class: "ssize" }, size(shared)),
+        h("span", { class: "sdetail" }, `versions ${size(u.versions)}, libraries ${size(u.libraries)}, sounds and textures ${size(u.assets)}, Java ${size(u.java)}`))),
+    clean("logs", "Old logs and crash reports", u.logs, "Every instance's logs except the newest one. Crash reports go too."),
+    clean("cache", "Download cache", u.cache, "Modpack downloads and lists the launcher fetches again when it needs them."),
+    clean("versions", `Game versions no instance uses${u.unused.length ? ` (${u.unused.length})` : ""}`, u.unusedSize, u.unused.length ? u.unused.slice(0, 6).join(", ") + (u.unused.length > 6 ? "..." : "") : "Every version here is used by an instance."));
 }

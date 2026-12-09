@@ -37,6 +37,10 @@
       <feGaussianBlur in="noise" stdDeviation="1.5" result="soft"/>
       <feDisplacementMap in="SourceGraphic" in2="soft" scale="22" xChannelSelector="R" yChannelSelector="G"/>
     </filter>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m4.5 17.5 4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.3M12 18.2v2.3M3.5 12h2.3M18.2 12h2.3M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9M12 8v4.5l3 2"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="14" r="3.5"/><path d="m10.5 11.5 8-8M15.5 6.5l2.5 2.5M13 9l2 2"/></symbol>
     <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
     <symbol id="i-max" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
   </defs>
@@ -75,6 +79,7 @@
     <button class="nav-item" data-view="mods"><svg class="i" aria-hidden="true"><use href="#i-cube"/></svg>Mods</button>
     <button class="nav-item" data-view="skins"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>Skins</button>
     <button class="nav-item" data-view="cosmetics"><svg class="i" aria-hidden="true"><use href="#i-spark"/></svg>Cosmetics</button>
+    <button class="nav-item" data-view="shots"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg>Screenshots</button>
     <button class="nav-item" data-view="settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</button>
   </nav>
   <div class="top-right">
@@ -98,6 +103,7 @@
         <section class="friends" id="friends" aria-label="Friends" hidden></section>
       </div>
       <div class="shelf-head"><h2 class="h3">Instances</h2><span class="count" id="count"></span>
+        <button class="btn-text shelf-import" type="button" id="join-code" title="Add an instance a friend shared with a code">Join with a code</button>
         <button class="btn-text shelf-import" type="button" id="import-pack" title="Open a .mrpack a friend shared">Import .mrpack</button>
         <input type="file" id="import-file" accept=".mrpack,.zip" hidden></div>
       <div class="shelf" id="instances"></div>
@@ -225,6 +231,15 @@
     <div class="skin-page glass cos-page" id="cos-body"></div>
   </section>
 
+  <section class="view" id="view-shots" hidden>
+    <header class="view-head">
+      <p class="eyebrow">Every instance</p>
+      <h2 class="h2">Screenshots</h2>
+      <span class="count" id="shots-count"></span>
+    </header>
+    <div class="shots" id="shots"></div>
+  </section>
+
   <section class="view" id="view-settings" hidden>
     <header class="view-head">
       <p class="eyebrow">Launcher</p>
@@ -247,7 +262,7 @@
       <section class="group">
         <h3>Performance</h3>
         <div class="setting">
-          <div><label for="s-mem">Memory for Minecraft</label><p>How much RAM the game may use. 4 to 6 GB suits most modpacks; more than it needs only slows garbage collection.<span id="s-mem-ram"></span></p></div>
+          <div><label for="s-mem">Memory for Minecraft</label><p>How much RAM the game may use. 4 to 6 GB suits most modpacks; more than it needs only slows garbage collection.<span id="s-mem-ram"></span> Each instance can have its own amount, with a suggestion for its mods, under its Options tab.</p></div>
           <div class="range"><input type="range" id="s-mem" min="1024" max="16384" step="512"><output id="s-mem-out" for="s-mem"></output></div>
         </div>
         <div class="setting">
@@ -308,6 +323,7 @@
           <div><span class="label">Launcher folder</span><p>Instances, game files and Java live here, apart from your normal .minecraft folder.</p></div>
           <button class="btn btn-line" id="s-open"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
         </div>
+        <div class="storage" id="storage" aria-live="polite"></div>
       </section>
     </div>
   </section>
@@ -376,8 +392,21 @@
       <button type="button" data-t="files"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
       <button type="button" data-t="worlds"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>Worlds</button>
       <button type="button" data-t="share"><svg class="i" aria-hidden="true"><use href="#i-share"/></svg>Share</button>
+      <button type="button" data-t="options"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg>Options</button>
     </nav>
     <div class="inst-body" id="inst-body"></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-code" aria-labelledby="code-title">
+  <div class="sheet">
+    <header class="sheet-head"><h2 id="code-title">Join with a code</h2><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <p class="lede">A friend made a code on their instance's Share tab. Type it here to get the same game version, loader and mods.</p>
+    <form class="code-form" id="code-form" autocomplete="off">
+      <input id="code-input" maxlength="7" placeholder="ABC123" spellcheck="false" aria-label="Share code" autofocus>
+      <button class="btn btn-line" type="submit" id="code-look">Look up</button>
+    </form>
+    <div class="code-found" id="code-found" role="status"></div>
   </div>
 </dialog>
 

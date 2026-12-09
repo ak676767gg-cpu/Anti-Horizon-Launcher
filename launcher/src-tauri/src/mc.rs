@@ -123,7 +123,7 @@ pub(crate) fn progress(app: &AppHandle, id: &str, stage: &str, done: usize, tota
     let _ = app.emit("progress", json!({ "id": id, "stage": stage, "done": done, "total": total }));
 }
 
-fn is_running(id: &str) -> bool {
+pub(crate) fn is_running(id: &str) -> bool {
     RUNNING.lock().unwrap().iter().any(|(x, _)| x == id)
 }
 
@@ -282,6 +282,8 @@ pub struct Instance {
     pub dev: String,
     /// The preset it was made from (Presets page), if any.
     pub preset: String,
+    /// Memory for this instance alone, in MB; 0 uses the amount in Settings.
+    pub memory_mb: u32,
 }
 
 #[derive(Serialize)]
@@ -289,6 +291,12 @@ pub struct InstanceView {
     #[serde(flatten)]
     inst: Instance,
     running: bool,
+}
+
+impl InstanceView {
+    pub(crate) fn inst(&self) -> &Instance {
+        &self.inst
+    }
 }
 
 pub fn load_instance(id: &str) -> Result<Instance, String> {
@@ -1111,7 +1119,10 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
         return Err("This is a development instance. It only runs in the launcher's development copy.".into());
     }
     let account = crate::auth::account_for_launch().await?;
-    let settings = store::load_settings();
+    let mut settings = store::load_settings();
+    if inst.memory_mb > 0 {
+        settings.memory_mb = inst.memory_mb;
+    }
     // The client mod's Presets tab and friends list sign in to the cosmetics service with the launcher's token.
     {
         let account = account.clone();
@@ -1387,4 +1398,37 @@ mod tests {
             }
         });
     }
+}
+
+// ---------------------------------------------------------------- memory
+
+/// How much memory an instance should get: a base for the game, more for each mod and for shader packs, kept well
+/// under what this computer has. Its answer and the reasons, for the instance's Options tab.
+#[tauri::command(async)]
+pub fn memory_advice(instance: String) -> Result<Value, String> {
+    let game = game_dir(&instance)?;
+    let count = |folder: &str| {
+        std::fs::read_dir(game.join(folder)).into_iter().flatten().flatten().filter(|f| !f.file_name().to_string_lossy().ends_with(".disabled")).count() as u64
+    };
+    let mods = count("mods");
+    let shaders = count("shaderpacks");
+    let system = crate::platform::memory_mb();
+    let mut want: u64 = 2048 + mods * 40 + if shaders > 0 { 1024 } else { 0 };
+    if mods > 150 {
+        want += 1024; // big packs also load big worlds and many textures
+    }
+    // Never more than half the computer (the system and the browser need theirs), never under 2 GB, in half-GB steps.
+    let cap = if system > 0 { (system / 2).max(2048) } else { 8192 };
+    want = want.clamp(2048, cap.min(16384));
+    want = (want + 511) / 512 * 512;
+    let inst = load_instance(&instance)?;
+    Ok(json!({ "recommended": want, "mods": mods, "shaders": shaders, "system": system, "current": inst.memory_mb, "default": store::load_settings().memory_mb }))
+}
+
+/// Sets this instance's own memory (0 goes back to the Settings amount).
+#[tauri::command(async)]
+pub fn set_instance_memory(instance: String, memory_mb: u32) -> Result<(), String> {
+    let mut inst = load_instance(&instance)?;
+    inst.memory_mb = if memory_mb == 0 { 0 } else { memory_mb.clamp(1024, 65536) };
+    save_instance(&inst)
 }
