@@ -37,6 +37,13 @@ fn main() {
     media::start();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                platform::taskbar_icon(&window);
+            }
+            Ok(())
+        })
         // Screenshots for the Screenshots page, served from instances' screenshots folders only.
         .register_uri_scheme_protocol("ahshot", |_ctx, request| shots::serve(&request))
         .invoke_handler(tauri::generate_handler![

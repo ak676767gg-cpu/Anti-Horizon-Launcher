@@ -1,6 +1,6 @@
 [package]
 name = "anti-horizon-launcher"
-version = "0.4.0"
+version = "0.4.2"
 description = "Anti-Horizon Launcher: a fast Minecraft launcher with Modrinth and CurseForge mods"
 edition = "2021"
 
@@ -40,7 +40,7 @@ libc = "0.2"
 # Windows' media controls (what's playing, and its buttons) for the client's Now Playing. Already part of the build
 # through Tauri; these switch on the parts the launcher uses.
 windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storage_Streams"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Small and fast: one optimised unit, link-time optimisation, no debug symbols.
 [profile.release]

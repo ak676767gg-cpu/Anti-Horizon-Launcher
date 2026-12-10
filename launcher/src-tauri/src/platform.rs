@@ -186,3 +186,25 @@ pub fn local_time() -> (u32, u32, u32) {
         ((s / 3600 % 24) as u32, (s / 60 % 60) as u32, (s % 60) as u32)
     }
 }
+
+/// The taskbar draws a window's big icon, but Tauri only sets the small one, so a pinned launcher could show a
+/// blank square. Give the window the exe's own icon (all its sizes are in the .ico) at the size this screen uses.
+#[cfg(windows)]
+pub fn taskbar_icon(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CYICON, WM_SETICON,
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        // 32512 is the id tauri-build gives the app icon inside the exe (WINDOWS_APP_ICON_RESOURCE_ID).
+        let icon = LoadImageW(module, 32512usize as *const u16, IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+        if !icon.is_null() {
+            SendMessageW(hwnd.0 as _, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn taskbar_icon(_window: &tauri::WebviewWindow) {}
