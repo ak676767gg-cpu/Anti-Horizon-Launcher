@@ -1,6 +1,6 @@
 [package]
 name = "anti-horizon-launcher"
-version = "0.4.2"
+version = "0.5.0"
 description = "Anti-Horizon Launcher: a fast Minecraft launcher with Modrinth and CurseForge mods"
 edition = "2021"
 
@@ -9,7 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # custom-protocol: serve the window from the files built into the exe (no dev server, ever).
-tauri = { version = "2", features = ["custom-protocol"] }
+# tray-icon: the icon in the taskbar corner the launcher waits in while a game runs (Settings).
+tauri = { version = "2", features = ["custom-protocol", "tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["fs", "time", "sync", "io-util"] }
@@ -39,8 +40,12 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 # Windows' media controls (what's playing, and its buttons) for the client's Now Playing. Already part of the build
 # through Tauri; these switch on the parts the launcher uses.
-windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storage_Streams"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# The graphics chips (DXGI), to offer running Java on the fast one.
+windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+# The window's WebView2, asked to give memory back while the launcher waits in the tray. Already part of the build
+# through Tauri (same version).
+webview2-com = "0.39"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Small and fast: one optimised unit, link-time optimisation, no debug symbols.
 [profile.release]

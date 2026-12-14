@@ -14,14 +14,19 @@ mod crash;
 mod deps;
 mod discord;
 mod friends;
+mod gpu;
+mod imports;
 mod installed;
 mod looks;
 mod mc;
 mod media;
 mod mods;
+mod moving;
 mod net;
+mod party;
 mod platform;
 mod play;
+mod preflight;
 mod presets;
 mod sets;
 mod share;
@@ -29,6 +34,7 @@ mod shots;
 mod skins;
 mod storage;
 mod store;
+mod tray;
 mod tweaks;
 mod update;
 
@@ -135,6 +141,25 @@ fn main() {
             shots::reveal_screenshot,
             shots::delete_screenshot,
             shots::open_replays,
+            mods::mod_versions,
+            preflight::preflight,
+            imports::import_scan,
+            imports::import_inspect,
+            imports::import_instance,
+            moving::move_check,
+            moving::move_instance,
+            moving::waiting_check,
+            moving::waiting_list,
+            moving::waiting_forget,
+            gpu::gpus,
+            party::party_get,
+            party::party_set,
+            party::party_invite,
+            party::party_remove,
+            party::party_answer,
+            party::party_leave,
+            party::party_ready,
+            party::party_start,
         ])
         .run(tauri::generate_context!())
         .expect("the launcher could not start");

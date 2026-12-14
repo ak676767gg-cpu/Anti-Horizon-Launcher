@@ -83,6 +83,7 @@
     <button class="nav-item" data-view="settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</button>
   </nav>
   <div class="top-right">
+    <button class="glass find" id="find-open" type="button" aria-keyshortcuts="Control+K" title="Find anything: instances, worlds, servers, mods, settings"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span>Find</span><kbd id="find-key">Ctrl K</kbd></button>
     <button class="update-pill" id="update-pill" type="button" hidden><span class="dot" aria-hidden="true"></span><svg class="i i-sm" aria-hidden="true"><use href="#i-download"/></svg>Update</button>
     <button class="glass who" id="who" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Accounts"></button>
     <div class="glass acct-menu" id="acct-menu" role="menu" hidden></div>
@@ -105,6 +106,7 @@
       <div class="shelf-head"><h2 class="h3">Instances</h2><span class="count" id="count"></span>
         <button class="btn-text shelf-import" type="button" id="join-code" title="Add an instance a friend shared with a code">Join with a code</button>
         <button class="btn-text shelf-import" type="button" id="import-pack" title="Open a .mrpack a friend shared">Import .mrpack</button>
+        <button class="btn-text shelf-import" type="button" id="import-other" title="Copy instances from the Modrinth App, Prism Launcher, CurseForge or the Minecraft Launcher">From other launchers</button>
         <input type="file" id="import-file" accept=".mrpack,.zip" hidden></div>
       <div class="shelf" id="instances"></div>
     </div>
@@ -274,6 +276,18 @@
           <label class="switch"><input type="checkbox" id="s-min"><span></span></label>
         </div>
         <div class="setting">
+          <div><label for="s-tray">Wait in the taskbar corner while playing</label><p>While a game runs, the launcher leaves the taskbar for a small icon in its corner and gives back most of the memory it uses. Click the icon to bring it back or to close a game. It comes back by itself when you quit.</p></div>
+          <label class="switch"><input type="checkbox" id="s-tray"><span></span></label>
+        </div>
+        <div class="setting">
+          <div><label for="s-check">Check the mods before Play</label><p>Before a modded game starts, looks for what would stop it: two copies of a mod, mods that say they don't work together or are for another Minecraft version, a mod for another loader, and memory that's too much or too little. Each comes with a fix.</p></div>
+          <label class="switch"><input type="checkbox" id="s-check"><span></span></label>
+        </div>
+        <div class="setting" id="s-gpu-row" hidden>
+          <div><label for="s-gpu">Play on the fast graphics card</label><p id="s-gpu-note"></p></div>
+          <label class="switch"><input type="checkbox" id="s-gpu"><span></span></label>
+        </div>
+        <div class="setting">
           <div><label for="s-jei">Hide JEI's server recipe warning</label><p>On servers without JEI, JEI says in chat that the server didn't send its recipes. It's harmless, so the launcher turns the message off. Takes effect the next time you press Play.</p></div>
           <label class="switch"><input type="checkbox" id="s-jei"><span></span></label>
         </div>
@@ -335,7 +349,7 @@
   <span class="status-right" id="status-right"></span>
 </footer>
 
-<div id="toasts"></div>
+<div id="toasts" popover="manual"></div>
 
 <dialog id="dlg-login" aria-labelledby="login-title">
   <div class="sheet">
@@ -428,6 +442,38 @@
     <p class="fr-hint">They need to have played with Anti Horizon once. Once you've both added each other, you see when the other is playing and on which server.</p>
     <p class="form-error" id="fr-error" role="alert"></p>
     <div class="fr-lists" id="fr-lists"></div>
+  </div>
+</dialog>
+
+<dialog id="dlg-panel" class="panel" aria-labelledby="panel-title">
+  <div class="sheet">
+    <header class="sheet-head"><div><p class="eyebrow panel-eyebrow"></p><h2 class="panel-title" id="panel-title"></h2></div><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="panel-body"></div>
+    <footer class="sheet-foot panel-foot"></footer>
+  </div>
+</dialog>
+
+<dialog id="dlg-versions" class="panel" aria-labelledby="versions-title">
+  <div class="sheet">
+    <header class="sheet-head"><div><p class="eyebrow panel-eyebrow"></p><h2 class="panel-title" id="versions-title"></h2></div><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="panel-body"></div>
+    <footer class="sheet-foot panel-foot"></footer>
+  </div>
+</dialog>
+
+<dialog id="dlg-party" class="panel" aria-labelledby="party-title">
+  <div class="sheet">
+    <header class="sheet-head"><div><p class="eyebrow panel-eyebrow"></p><h2 class="panel-title" id="party-title"></h2></div><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <div class="panel-body"></div>
+    <footer class="sheet-foot panel-foot"></footer>
+  </div>
+</dialog>
+
+<dialog id="dlg-find" class="find-dialog" aria-label="Find">
+  <div class="find-box">
+    <label class="find-field"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="find-q" type="search" placeholder="Instances, worlds, servers, mods, friends, settings" autocomplete="off" spellcheck="false" aria-label="Find" aria-controls="find-list" aria-autocomplete="list"></label>
+    <div class="find-list" id="find-list" role="listbox" aria-label="Results"></div>
+    <p class="find-hint"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close</p>
   </div>
 </dialog>
 

@@ -160,7 +160,7 @@ pub async fn fix(instance: &str) -> Result<Fixed, String> {
         }
         for id in need {
             let ok = match project_for(&id).await {
-                Some(project) => match install_mod(instance.to_string(), "modrinth".into(), project, "mod".into(), String::new(), String::new()).await {
+                Some(project) => match install_mod(instance.to_string(), "modrinth".into(), project, "mod".into(), String::new(), String::new(), None).await {
                     Ok(files) => {
                         out.added.extend(files);
                         true

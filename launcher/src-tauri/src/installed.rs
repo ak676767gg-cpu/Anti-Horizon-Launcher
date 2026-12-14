@@ -236,14 +236,14 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 
 // ---------------------------------------------------------------- Modrinth: recognising files and updates
 
-struct Local {
-    file: String,
-    kind: &'static str,
-    sha1: String,
+pub(crate) struct Local {
+    pub(crate) file: String,
+    pub(crate) kind: &'static str,
+    pub(crate) sha1: String,
 }
 
 /// Every installed file with its SHA-1, read on a worker thread (a big modpack is hundreds of megabytes).
-async fn local_files(base: PathBuf) -> Result<Vec<Local>, String> {
+pub(crate) async fn local_files(base: PathBuf) -> Result<Vec<Local>, String> {
     tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         for kind in ["mod", "resourcepack", "shader"] {
@@ -270,7 +270,7 @@ async fn local_files(base: PathBuf) -> Result<Vec<Local>, String> {
     .map_err(e)
 }
 
-async fn mr_post(url: &str, body: &Value) -> Result<Value, String> {
+pub(crate) async fn mr_post(url: &str, body: &Value) -> Result<Value, String> {
     let resp = client().post(url).json(body).send().await.map_err(|err| format!("Couldn't reach Modrinth ({err})"))?;
     match resp.status().as_u16() {
         200 => resp.json().await.map_err(e),
@@ -281,7 +281,7 @@ async fn mr_post(url: &str, body: &Value) -> Result<Value, String> {
 
 /// Gives files the launcher has no record of (added by hand, or by an older launcher) their Modrinth project, title
 /// and icon, when Modrinth knows them. Returns whether anything was learned.
-async fn identify(files: &[Local], ledger: &mut Ledger) -> Result<bool, String> {
+pub(crate) async fn identify(files: &[Local], ledger: &mut Ledger) -> Result<bool, String> {
     let unknown: Vec<&Local> = files.iter().filter(|f| !ledger.contains_key(f.file.trim_end_matches(".disabled"))).collect();
     if unknown.is_empty() {
         return Ok(false);
@@ -325,6 +325,19 @@ struct Newer {
     name: String,
     sha1: String,
     size: Option<u64>,
+    /// The version installed now, what the new one changes (the author's notes) and whether it's a big jump.
+    from: String,
+    changelog: String,
+    big: bool,
+}
+
+/// The first number of a mod's own version, skipping a Minecraft version written into it ("mc1.21.11-0.6.3" -> 0,
+/// "fabric-1.21-3.2.1" -> 3), so a jump from 2.x to 3.x can be called a big update.
+fn major(version: &str, mc: &str) -> Option<u64> {
+    let runs: Vec<&str> = version.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter(|r| r.contains(|c: char| c.is_ascii_digit())).collect();
+    let mc_line: String = mc.split('.').take(2).collect::<Vec<_>>().join(".");
+    let own = runs.iter().map(|r| r.trim_matches('.')).find(|r| !r.is_empty() && *r != mc && !(r.starts_with(&mc_line) && mc_line.contains('.')))?;
+    own.split('.').next()?.parse().ok()
 }
 
 /// How settled a release channel is: a file never moves to a less settled one than it is on.
@@ -390,15 +403,22 @@ async fn newer(instance: &str, files: &[Local], only: Option<&HashSet<String>>) 
             if sha1.is_empty() || sha1 == f.sha1 {
                 continue;
             }
+            let (from, to) = (text(now, "version_number"), text(&v, "version_number"));
+            let big = matches!((major(&from, &inst.version), major(&to, &inst.version)), (Some(a), Some(b)) if b > a);
+            // Some authors paste whole histories; the newest part is what matters here.
+            let changelog: String = text(&v, "changelog").chars().take(6000).collect();
             out.push(Newer {
                 file: f.file.clone(),
                 kind,
                 project,
-                version: text(&v, "version_number"),
+                version: to,
                 url: text(file, "url"),
                 name: text(file, "filename"),
                 sha1,
                 size: file.get("size").and_then(Value::as_u64),
+                from,
+                changelog,
+                big,
             });
         }
     }
@@ -410,6 +430,12 @@ pub struct Update {
     file: String,
     kind: String,
     version: String,
+    /// The version installed now.
+    from: String,
+    /// The author's notes for the new version (Markdown), shown before updating.
+    changelog: String,
+    /// The mod's own major version goes up (2.x to 3.x): settings or worlds may need a look afterwards.
+    big: bool,
 }
 
 /// Recognises unknown files on Modrinth, then lists the files that have a newer version.
@@ -423,7 +449,7 @@ pub async fn check_updates(instance: String) -> Result<Vec<Update>, String> {
     Ok(newer(&instance, &files, None)
         .await?
         .into_iter()
-        .map(|n| Update { file: n.file, kind: n.kind.to_string(), version: n.version })
+        .map(|n| Update { file: n.file, kind: n.kind.to_string(), version: n.version, from: n.from, changelog: n.changelog, big: n.big })
         .collect())
 }
 
@@ -482,8 +508,18 @@ pub async fn update_mods(instance: String, files: Vec<String>) -> Result<usize, 
 
 #[cfg(test)]
 mod tests {
-    use super::{base64, flatten_text, toml_value};
+    use super::{base64, flatten_text, major, toml_value};
     use serde_json::json;
+
+    #[test]
+    fn major_skips_the_minecraft_version() {
+        assert_eq!(major("0.6.3+mc1.21.11", "1.21.11"), Some(0));
+        assert_eq!(major("mc1.21.11-0.6.3", "1.21.11"), Some(0));
+        assert_eq!(major("fabric-1.21-3.2.1", "1.21.11"), Some(3));
+        assert_eq!(major("v2.0", "1.21.11"), Some(2));
+        assert_eq!(major("26.1-2.0.0", "26.1"), Some(2));
+        assert_eq!(major("beta", "1.21.11"), None);
+    }
 
     #[test]
     fn base64_matches_the_standard() {

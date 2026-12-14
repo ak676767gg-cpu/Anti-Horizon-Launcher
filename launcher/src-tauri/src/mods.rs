@@ -488,22 +488,43 @@ struct Pick {
     deps: Vec<String>,
 }
 
-async fn mr_pick(project: &str, kind: &str, mc: &str, loader: &str) -> Result<Pick, String> {
-    let mut params = Vec::new();
-    if !mc.is_empty() {
-        params.push(("game_versions", json!([mc]).to_string()));
+/// A Modrinth or CurseForge version id picked by the player, refused if it could be anything else.
+fn valid_version(v: &str) -> Result<&str, String> {
+    if !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_alphanumeric()) {
+        Ok(v)
+    } else {
+        Err("That version id isn't valid.".into())
     }
-    let loaders = mr_loaders(loader, mc);
-    if kind == "mod" && !loaders.is_empty() {
-        params.push(("loaders", json!(loaders).to_string()));
-    }
-    let list = mr_get(&format!("{MODRINTH}/project/{project}/version"), &params).await?;
-    let list = list.as_array().cloned().unwrap_or_default();
-    let v = list.iter().find(|v| text(v, "version_type") == "release").or(list.first()).ok_or_else(|| match (mc, kind) {
-        ("", _) => "That project has no files yet.".to_string(),
-        (_, "mod") => format!("Nothing for Minecraft {mc} with {loader} yet."),
-        _ => format!("Nothing for Minecraft {mc} yet."),
-    })?;
+}
+
+/// The newest full release for the instance, or exactly the version the player picked (`want`).
+async fn mr_pick(project: &str, kind: &str, mc: &str, loader: &str, want: Option<&str>) -> Result<Pick, String> {
+    let v = if let Some(id) = want {
+        let v = mr_get(&format!("{MODRINTH}/version/{}", valid_version(id)?), &[]).await?;
+        // A version id from another project's list never installs under this one's name.
+        let owner = text(&v, "project_id");
+        if owner != project && project.len() == 8 && project.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("That version belongs to another project.".into());
+        }
+        v
+    } else {
+        let mut params = Vec::new();
+        if !mc.is_empty() {
+            params.push(("game_versions", json!([mc]).to_string()));
+        }
+        let loaders = mr_loaders(loader, mc);
+        if kind == "mod" && !loaders.is_empty() {
+            params.push(("loaders", json!(loaders).to_string()));
+        }
+        let list = mr_get(&format!("{MODRINTH}/project/{project}/version"), &params).await?;
+        let list = list.as_array().cloned().unwrap_or_default();
+        list.iter().find(|v| text(v, "version_type") == "release").or(list.first()).cloned().ok_or_else(|| match (mc, kind) {
+            ("", _) => "That project has no files yet.".to_string(),
+            (_, "mod") => format!("Nothing for Minecraft {mc} with {loader} yet."),
+            _ => format!("Nothing for Minecraft {mc} yet."),
+        })?
+    };
+    let v = &v;
     let files = v.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
     let f = files.iter().find(|f| f.get("primary").and_then(Value::as_bool) == Some(true)).or(files.first()).ok_or("That version has no file.")?;
     let required: Vec<Value> = v
@@ -541,25 +562,32 @@ async fn mr_pick(project: &str, kind: &str, mc: &str, loader: &str) -> Result<Pi
     })
 }
 
-async fn cf_pick(key: &str, project: &str, kind: &str, mc: &str, loader: &str) -> Result<Pick, String> {
-    let mut params: Vec<(&str, String)> = vec![("pageSize", "50".into())];
-    if !mc.is_empty() {
-        params.push(("gameVersion", mc.into()));
-    }
-    if kind == "mod" {
-        if let Some(t) = cf_loader(loader) {
-            params.push(("modLoaderType", t.to_string()));
+async fn cf_pick(key: &str, project: &str, kind: &str, mc: &str, loader: &str, want: Option<&str>) -> Result<Pick, String> {
+    let one;
+    let v;
+    let f: &Value = if let Some(id) = want {
+        one = cf_get(&format!("{CURSEFORGE}/mods/{project}/files/{}", valid_version(id)?), key, &[]).await?;
+        one.get("data").ok_or("CurseForge doesn't have that file.")?
+    } else {
+        let mut params: Vec<(&str, String)> = vec![("pageSize", "50".into())];
+        if !mc.is_empty() {
+            params.push(("gameVersion", mc.into()));
         }
-    }
-    let v = cf_get(&format!("{CURSEFORGE}/mods/{project}/files"), key, &params).await?;
-    let mut files: Vec<&Value> = v.get("data").and_then(Value::as_array).into_iter().flatten().collect();
-    files.sort_by(|a, b| text(b, "fileDate").cmp(&text(a, "fileDate")));
-    let f = files
-        .iter()
-        .find(|f| f.get("releaseType").and_then(Value::as_u64) == Some(1))
-        .or(files.first())
-        .copied()
-        .ok_or_else(|| format!("Nothing for Minecraft {mc} yet."))?;
+        if kind == "mod" {
+            if let Some(t) = cf_loader(loader) {
+                params.push(("modLoaderType", t.to_string()));
+            }
+        }
+        v = cf_get(&format!("{CURSEFORGE}/mods/{project}/files"), key, &params).await?;
+        let mut files: Vec<&Value> = v.get("data").and_then(Value::as_array).into_iter().flatten().collect();
+        files.sort_by(|a, b| text(b, "fileDate").cmp(&text(a, "fileDate")));
+        files
+            .iter()
+            .find(|f| f.get("releaseType").and_then(Value::as_u64) == Some(1))
+            .or(files.first())
+            .copied()
+            .ok_or_else(|| format!("Nothing for Minecraft {mc} yet."))?
+    };
     let url = text(f, "downloadUrl");
     if url.is_empty() {
         // The author turned off downloads outside CurseForge's own app and site; respect that.
@@ -585,6 +613,17 @@ async fn cf_pick(key: &str, project: &str, kind: &str, mc: &str, loader: &str) -
     Ok(Pick { url, file: text(f, "fileName"), id: String::new(), sha1, size: f.get("fileLength").and_then(Value::as_u64), version: text(f, "displayName"), deps })
 }
 
+/// The version a project has for a Minecraft version and loader (moving an instance, the waiting list), or None when
+/// it has nothing for them yet.
+pub(crate) async fn build_for(source: &str, project: &str, mc: &str, loader: &str) -> Result<Option<String>, String> {
+    let pick = if source == "curseforge" { cf_pick(&cf_key()?, project, "mod", mc, loader, None).await } else { mr_pick(valid_project(project)?, "mod", mc, loader, None).await };
+    match pick {
+        Ok(p) => Ok(Some(p.version)),
+        Err(err) if err.starts_with("Nothing for") => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// A dependency's name and icon, for the Installed list.
 async fn project_meta(key: Option<&str>, project: &str) -> Option<(String, String)> {
     match key {
@@ -599,8 +638,10 @@ async fn project_meta(key: Option<&str>, project: &str) -> Option<(String, Strin
     }
 }
 
+/// Installs a project into an instance with what it requires. `version` installs exactly that version of it (the
+/// player picked one); without it, the newest full release for the instance.
 #[tauri::command]
-pub async fn install_mod(instance: String, source: String, project: String, kind: String, title: String, icon: String) -> Result<Vec<String>, String> {
+pub async fn install_mod(instance: String, source: String, project: String, kind: String, title: String, icon: String, version: Option<String>) -> Result<Vec<String>, String> {
     let inst = load_instance(&instance)?;
     // A new mod can change worlds (new blocks, new generation): played worlds get a backup first.
     if kind == "mod" {
@@ -631,9 +672,10 @@ pub async fn install_mod(instance: String, source: String, project: String, kind
         if !is_root && ledger.values().any(|x| x.source == source && x.project == proj) {
             continue;
         }
+        let want = if is_root { version.as_deref() } else { None };
         let pick = match &key {
-            Some(k) => cf_pick(k, &proj, &kind, &inst.version, &inst.loader).await,
-            None => mr_pick(&proj, &kind, &inst.version, &inst.loader).await,
+            Some(k) => cf_pick(k, &proj, &kind, &inst.version, &inst.loader, want).await,
+            None => mr_pick(&proj, &kind, &inst.version, &inst.loader, want).await,
         };
         let pick = match pick {
             Ok(p) => p,
@@ -740,6 +782,140 @@ pub fn remove_mod(instance: String, kind: String, file: String) -> Result<(), St
         write_json(&ledger_path(&instance)?, &ledger)?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- picking a version
+
+/// One version of a project, as the version picker lists it.
+#[derive(Serialize)]
+pub struct VersionRow {
+    id: String,
+    number: String,
+    name: String,
+    /// "release", "beta" or "alpha".
+    channel: String,
+    date: String,
+    /// The Minecraft versions it's for, shortened ("1.21.9 to 1.21.11").
+    games: String,
+    /// Made for this instance's Minecraft version and loader, so it will load.
+    fits: bool,
+    installed: bool,
+}
+
+#[derive(Serialize)]
+pub struct ModVersions {
+    versions: Vec<VersionRow>,
+    /// The version the launcher suggests, and why, in a sentence.
+    suggested: String,
+    reason: String,
+}
+
+pub(crate) fn loader_label(loader: &str) -> &'static str {
+    match loader {
+        "fabric" => "Fabric",
+        "quilt" => "Quilt",
+        "forge" => "Forge",
+        "neoforge" => "NeoForge",
+        _ => "Minecraft",
+    }
+}
+
+/// "1.21.9 to 1.21.11" for a list of Minecraft versions, or the one version.
+fn games_line(list: &[String]) -> String {
+    let releases: Vec<&String> = list.iter().filter(|g| g.chars().next().is_some_and(|c| c.is_ascii_digit()) && !g.contains('w')).collect();
+    let pool: Vec<&String> = if releases.is_empty() { list.iter().collect() } else { releases };
+    match (pool.first(), pool.last()) {
+        (Some(a), Some(b)) if a != b => format!("{a} to {b}"),
+        (Some(a), _) => a.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Every version of a project with the one to install marked: the newest full release that fits this instance; after a
+/// crash this mod was named in (`crashed`), the release before the one installed; with no release, the newest beta.
+#[tauri::command]
+pub async fn mod_versions(instance: String, source: String, project: String, kind: String, current: String, crashed: bool) -> Result<ModVersions, String> {
+    let inst = load_instance(&instance)?;
+    let project = valid_project(&project)?.to_string();
+    let (mc, loader) = (inst.version.clone(), inst.loader.clone());
+    let mut rows: Vec<VersionRow> = Vec::new();
+    if source == "curseforge" {
+        let key = cf_key()?;
+        let v = cf_get(&format!("{CURSEFORGE}/mods/{project}/files"), &key, &[("pageSize", "50".into())]).await?;
+        let want_loader = loader_label(&loader);
+        for f in v.get("data").and_then(Value::as_array).into_iter().flatten() {
+            let games: Vec<String> = f.get("gameVersions").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect();
+            let loader_ok = kind != "mod" || games.iter().any(|g| g == want_loader || (loader == "quilt" && g == "Fabric"));
+            let mc_list: Vec<String> = games.iter().filter(|g| g.chars().next().is_some_and(|c| c.is_ascii_digit())).cloned().collect();
+            let name = text(f, "displayName");
+            rows.push(VersionRow {
+                id: f.get("id").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_default(),
+                installed: !current.is_empty() && (name == current || text(f, "fileName") == current),
+                number: name.clone(),
+                name,
+                channel: match f.get("releaseType").and_then(Value::as_u64) {
+                    Some(1) => "release",
+                    Some(2) => "beta",
+                    _ => "alpha",
+                }
+                .into(),
+                date: text(f, "fileDate"),
+                fits: loader_ok && mc_list.contains(&mc),
+                games: games_line(&mc_list),
+            });
+        }
+        rows.sort_by(|a, b| b.date.cmp(&a.date));
+    } else {
+        let list = mr_get(&format!("{MODRINTH}/project/{project}/version"), &[]).await?;
+        let loaders = mr_loaders(&loader, &mc);
+        for v in list.as_array().into_iter().flatten() {
+            let games: Vec<String> = v.get("game_versions").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect();
+            let its: Vec<&str> = v.get("loaders").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+            let loader_ok = kind != "mod" || its.iter().any(|l| loaders.contains(l));
+            let number = text(v, "version_number");
+            rows.push(VersionRow {
+                id: text(v, "id"),
+                installed: !current.is_empty() && number == current,
+                name: text(v, "name"),
+                channel: text(v, "version_type"),
+                date: text(v, "date_published"),
+                fits: loader_ok && games.contains(&mc),
+                games: games_line(&games),
+                number,
+            });
+        }
+    }
+    // The picker shows what fits first; a long history of other Minecraft versions is cut to the newest 60.
+    let others: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| !r.fits).map(|(i, _)| i).skip(60).collect();
+    for i in others.into_iter().rev() {
+        rows.remove(i);
+    }
+
+    let fits: Vec<&VersionRow> = rows.iter().filter(|r| r.fits).collect();
+    let mine = fits.iter().find(|r| r.installed).copied();
+    let for_what = if kind == "mod" { format!("Minecraft {mc} with {}", loader_label(&loader)) } else { format!("Minecraft {mc}") };
+    let release = |r: &&&VersionRow| r.channel == "release";
+    let (suggested, reason) = if fits.is_empty() {
+        (String::new(), format!("Nothing here is made for {for_what} yet, and versions for other Minecraft versions won't load."))
+    } else if let (true, Some(m)) = (crashed, mine) {
+        match fits.iter().filter(release).find(|r| r.date < m.date) {
+            Some(r) => (r.id.clone(), "The release before yours. This mod was named in the last crash, so an older version may run.".to_string()),
+            None => match fits.iter().filter(release).find(|r| !r.installed) {
+                Some(r) => (r.id.clone(), "Another full release than yours, since this mod was named in the last crash.".to_string()),
+                None => (String::new(), "This is the only version for this instance. Switching the mod off is the way to play.".to_string()),
+            },
+        }
+    } else if let Some(r) = fits.iter().find(release) {
+        let why = match mine {
+            Some(m) if m.id == r.id => format!("You have the newest full release for {for_what}."),
+            Some(m) if m.channel != "release" && m.date > r.date => format!("The newest full release for {for_what}. Yours is a {}: full releases are tested more.", m.channel),
+            _ => format!("The newest full release for {for_what}."),
+        };
+        (r.id.clone(), why)
+    } else {
+        (fits[0].id.clone(), format!("There's no full release for {for_what} yet, so the newest {}.", fits[0].channel))
+    };
+    Ok(ModVersions { versions: rows, suggested, reason })
 }
 
 // ---------------------------------------------------------------- modpacks
@@ -975,8 +1151,8 @@ pub async fn install_modpack(app: AppHandle, source: String, project: String, ti
     let project = valid_project(&project)?.to_string();
     let key = if source == "curseforge" { Some(cf_key()?) } else { None };
     let pick = match &key {
-        Some(k) => cf_pick(k, &project, "modpack", "", "").await?,
-        None => mr_pick(&project, "modpack", "", "").await?,
+        Some(k) => cf_pick(k, &project, "modpack", "", "", None).await?,
+        None => mr_pick(&project, "modpack", "", "", None).await?,
     };
     let pack = root().join("cache").join("modpacks").join(safe_file(&pick.file)?);
     let job = Job { url: pick.url.clone(), path: pack.clone(), sha1: pick.sha1.clone(), size: pick.size };

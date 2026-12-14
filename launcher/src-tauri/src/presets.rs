@@ -74,7 +74,7 @@ pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everyw
     }
     if !names.iter().any(|n| n.starts_with("fabric-api") && n.ends_with(".jar")) {
         progress(app, &inst.id, "Adding Fabric API", 0, 0);
-        if install_mod(inst.id.clone(), "modrinth".into(), "P7dR8mSH".into(), "mod".into(), String::new(), String::new()).await.is_err() {
+        if install_mod(inst.id.clone(), "modrinth".into(), "P7dR8mSH".into(), "mod".into(), String::new(), String::new(), None).await.is_err() {
             return; // offline: the game still starts, just without the client this time
         }
     }

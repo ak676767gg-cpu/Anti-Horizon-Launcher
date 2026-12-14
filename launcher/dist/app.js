@@ -114,10 +114,40 @@ function pressed(group, button) {
 function toast(message, tone, action) {
   const el = h("div", { class: tone ? `toast ${tone}` : "toast", role: tone === "bad" ? "alert" : "status" }, h("span", {}, message));
   if (action) el.append(h("button", { class: "btn-text", onclick: () => { el.remove(); action.run(); } }, action.label));
-  $("#toasts").append(el);
+  homeToasts().append(el);
   const life = tone === "bad" ? 7000 : 4200;
   setTimeout(() => el.classList.add("out"), life);
   setTimeout(() => el.remove(), life + 400);
+}
+
+// Everything outside an open modal dialog is inert, so a toast left in the page body
+// sits under the dim backdrop and its button can't be pressed. The toast box is a
+// popover kept inside the newest open dialog: in the top layer, above it, and live.
+const toastBox = $("#toasts");
+const modals = [];
+const showModal = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function () {
+  showModal.call(this);
+  const at = modals.indexOf(this);
+  if (at >= 0) modals.splice(at, 1);
+  modals.push(this);
+  homeToasts();
+};
+document.addEventListener("close", (e) => {
+  const at = modals.indexOf(e.target);
+  if (at < 0) return;
+  modals.splice(at, 1);
+  homeToasts();
+}, true);
+
+function homeToasts() {
+  if (!toastBox.showPopover) return toastBox;
+  const host = modals.findLast((d) => d.open) || document.body;
+  if (toastBox.parentElement === host && toastBox.matches(":popover-open")) return toastBox;
+  if (toastBox.matches(":popover-open")) toastBox.hidePopover();
+  host.append(toastBox);
+  toastBox.showPopover();
+  return toastBox;
 }
 
 function fail(err) {
@@ -437,6 +467,25 @@ async function play(id, quick) {
       renderPlay();
     }
     return;
+  }
+  // The mods are read the way the loader will read them: what would stop the game comes up here, with a fix.
+  if (!inst.dev && state.settings?.preflight !== false) {
+    state.busy.set(id, { id, stage: "Checking the mods", done: 0, total: 0 });
+    renderPlay();
+    status();
+    let report = { problems: [] };
+    try {
+      report = await invoke("preflight", { instance: id });
+    } catch {
+      // A check that can't run never stands in the way of Play.
+    }
+    let mods = [];
+    if (report.problems.length) mods = await invoke("list_mods", { instance: id }).catch(() => []);
+    state.busy.delete(id);
+    renderPlay();
+    status();
+    if (report.problems.length && !(await checkBeforePlay(inst, report, mods))) return;
+    if (state.instances.find((i) => i.id === id)?.running || state.busy.has(id)) return;
   }
   state.busy.set(id, { id, stage: "Getting ready", done: 0, total: 0 });
   renderPlay();
@@ -1060,6 +1109,11 @@ async function openProject(hit) {
         h("div", { class: "mod-stats" }, ...stats)),
       h("div", { class: "mod-actions" },
         install,
+        !pack && modsInstance() ? h("button", { class: "btn btn-line", type: "button", title: "Every version, with the one that suits this instance marked", onclick: () => {
+          const mine = m.installed.find((x) => x.source === hit.source && x.project === hit.id);
+          $("#dlg-mod").close();
+          openVersions(modsInstance(), { source: hit.source, project: hit.id, kind: m.kind, title: d.title, icon: d.icon || hit.icon, version: mine?.version || "" }, false);
+        } }, icon("history"), "Versions") : null,
         d.url ? h("button", { class: "btn btn-line", "data-url": d.url, title: d.url }, SOURCE[d.source]) : null,
         h("button", { class: "tool", type: "button", "data-close": "", "aria-label": "Close" }, icon("close")))),
     h("div", { class: "mod-scroll" },
@@ -1153,7 +1207,7 @@ function instBar() {
     button.replaceChildren(icon("download"), busy ? "Updating" : `Update all ${ups.length}`);
     button.disabled = busy || inst.running;
     button.title = inst.running ? "Close Minecraft to update" : "";
-    button.onclick = () => updateMods(ups.map((x) => x.file));
+    button.onclick = () => reviewUpdates(ups);
   } else {
     button.className = "btn btn-line";
     button.replaceChildren(m.checking ? "Checking" : "Check for updates");
@@ -1201,13 +1255,16 @@ function installedRow(x) {
         known
           ? h("button", { class: "linkish", title: "More about it", onclick: () => openProject({ source: x.source, id: x.project, title: x.title, icon: x.icon }) }, x.title)
           : h("span", {}, x.title),
-        x.version ? h("span", { class: "ver" }, x.version) : null),
-      sub ? h("div", { class: "irow-sub" }, sub) : null),
+        x.version ? h("span", { class: "ver" }, x.version) : null,
+        next?.big ? h("span", { class: "tag" }, "Big update") : null),
+      sub ? h("div", { class: "irow-sub" }, sub) : null,
+      next ? notes(`What's new in ${next.version}`, next.changelog) : null),
     h("div", { class: "irow-side" },
       next ? h("button", {
         class: "btn btn-sm btn-update", disabled: busy || inst?.running,
-        title: inst?.running ? "Close Minecraft to update" : `Update to ${next}`, onclick: () => updateMods([x.file]),
+        title: inst?.running ? "Close Minecraft to update" : `Update to ${next.version}`, onclick: () => updateMods([x.file]),
       }, icon("download", "i-sm"), busy ? "Updating" : "Update") : null,
+      known && inst ? h("button", { class: "tool", type: "button", title: "Pick a version", "aria-label": `Pick a version of ${x.title}`, onclick: () => openVersions(inst, x, false) }, icon("history")) : null,
       x.kind === "mod"
         ? h("label", { class: "switch", title: x.enabled ? "On" : "Off" },
             h("input", { type: "checkbox", checked: x.enabled, "aria-label": `${x.title} on`, onchange: () => toggleMod(x) }), h("span"))
@@ -1228,7 +1285,7 @@ async function checkModUpdates(manual) {
   try {
     const list = await invoke("check_updates", { instance: inst.id });
     if (m.instance === inst.id) {
-      m.updates = new Map(list.map((u) => [u.file, u.version]));
+      m.updates = new Map(list.map((u) => [u.file, u]));
       await loadInstalled();
       if (manual && !list.length) toast("Everything is up to date.");
     }
@@ -1420,6 +1477,9 @@ function renderSettings() {
   $("#s-mem").value = s.memory_mb;
   $("#s-gc").checked = s.tuned_gc;
   $("#s-min").checked = s.minimize_on_launch;
+  $("#s-tray").checked = s.tray;
+  $("#s-check").checked = s.preflight;
+  $("#s-gpu").checked = s.fast_gpu;
   $("#s-jei").checked = s.quiet_jei;
   $("#s-client").checked = s.client_everywhere;
   $("#s-prefetch").checked = s.prefetch;
@@ -1446,6 +1506,9 @@ function saveSettings() {
     memory_mb: Number($("#s-mem").value),
     tuned_gc: $("#s-gc").checked,
     minimize_on_launch: $("#s-min").checked,
+    tray: $("#s-tray").checked,
+    preflight: $("#s-check").checked,
+    fast_gpu: $("#s-gpu").checked,
     quiet_jei: $("#s-jei").checked,
     client_everywhere: $("#s-client").checked,
     prefetch: $("#s-prefetch").checked,
@@ -1593,10 +1656,23 @@ function renderFriends() {
       h("span", { class: "fr-text" }, h("strong", {}, f.name || "A friend"), h("small", {}, [f.version, f.server ? `on ${f.server}` : "in a world or a menu"].filter(Boolean).join(" · "))),
       f.server ? h("button", { class: "btn btn-line btn-sm", type: "button", onclick: () => joinFriend(f) }, "Join") : null)));
   }
+  // A party in progress, or invites to one, sit above the friends who are playing.
+  const pd = party.data;
+  const together = pd?.party ? h("div", { class: "fr-card party-card" },
+    h("span", { class: "fr-text" }, h("strong", {}, pd.party.label || "Your party"),
+      h("small", {}, `${pd.party.members.filter((x) => x.joined).length} in it${pd.party.server ? ` · ${pd.party.server}` : ""}`)),
+    h("button", { class: "btn btn-gold btn-sm", type: "button", onclick: openParty }, "Open"))
+    : pd?.invites?.length ? h("div", { class: "fr-card party-card" },
+      h("span", { class: "fr-text" }, h("strong", {}, `${pd.invites[0].leaderName || "A friend"} invited you to a party`),
+        h("small", {}, [pd.invites[0].label, pd.invites[0].server].filter(Boolean).join(" · ") || "Play together")),
+      h("button", { class: "btn btn-gold btn-sm", type: "button", onclick: openParty }, "See it")) : null;
   box.replaceChildren(
     h("div", { class: "shelf-head" }, h("h2", { class: "h3" }, "Friends"),
       d && d.friends.length ? h("span", { class: "count" }, `${online.length} playing`) : null,
-      h("button", { class: "btn-text shelf-import", type: "button", onclick: openFriends }, asks ? `Requests (${asks})` : "Add friends")),
+      h("span", { class: "shelf-acts" },
+        d && d.friends.length ? h("button", { class: "btn-text", type: "button", onclick: openParty }, "Party") : null,
+        h("button", { class: "btn-text", type: "button", onclick: openFriends }, asks ? `Requests (${asks})` : "Add friends"))),
+    together,
     body);
 }
 
@@ -1640,6 +1716,787 @@ async function friendDo(cmd, args) {
   }
 }
 
+// ---------------------------------------------------------------- panels
+
+/** Fills one of the panel dialogs: a small gold line, a title, the body, and the buttons along the bottom. */
+function panel(id, eyebrow, title, body, foot, owner) {
+  const dlg = $(`#${id}`);
+  dlg.dataset.owner = owner || "";
+  $(".panel-eyebrow", dlg).textContent = eyebrow || "";
+  $(".panel-title", dlg).textContent = title;
+  $(".panel-body", dlg).replaceChildren(...[body].flat().filter(Boolean));
+  const buttons = [foot].flat().filter(Boolean);
+  $(".panel-foot", dlg).replaceChildren(...buttons);
+  $(".panel-foot", dlg).hidden = !buttons.length;
+  if (!dlg.open) dlg.showModal();
+  return dlg;
+}
+
+const gbOf = (mb) => `${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} GB`;
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const waitLine = (text) => h("p", { class: "wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), h("span", { role: "status" }, text));
+
+const pickable = (x) => !!x && (x.source === "modrinth" || x.source === "curseforge") && !!x.project;
+
+// ---------------------------------------------------------------- check before Play
+
+// Before a game starts, the launcher reads the mods the way the loader will. What would stop the game, or make it
+// run badly, comes up here with a fix for each; the player can also play anyway.
+function checkBeforePlay(inst, first, mods) {
+  return new Promise((resolve) => {
+    const dlg = $("#dlg-panel");
+    let answered = false;
+    const done = (go) => {
+      if (answered) return;
+      answered = true;
+      if (dlg.open) dlg.close();
+      resolve(go);
+    };
+    dlg.addEventListener("close", () => done(false), { once: true });
+    const known = new Map(mods.map((x) => [x.file.replace(/\.disabled$/, ""), x]));
+    const draw = (report) => {
+      if (answered) return;
+      const problems = report.problems;
+      const stops = problems.filter((p) => p.level === "stop").length;
+      const fix = async (run) => {
+        try {
+          await run();
+        } catch (err) {
+          return fail(err);
+        }
+        let next = { problems: [] };
+        try {
+          next = await invoke("preflight", { instance: inst.id });
+        } catch {
+          // couldn't read the mods again: what was fixed is fixed
+        }
+        draw(next);
+      };
+      const act = (label, run) => h("button", { class: "btn btn-sm btn-line", type: "button", onclick: run }, label);
+      const rows = problems.map((p) => {
+        const acts = p.off.map((m) => act(`Switch off ${m.name}`, () => fix(() => invoke("toggle_mod", { instance: inst.id, kind: "mod", file: m.file }))));
+        const mod = p.pick ? known.get(p.pick.file) : null;
+        if (pickable(mod)) acts.unshift(act("Pick a version that fits", () => { done(false); openVersions(inst, mod, false); }));
+        if (p.memory_mb) acts.unshift(act(`Give it ${gbOf(p.memory_mb)}`, () => fix(() => invoke("set_instance_memory", { instance: inst.id, memoryMb: p.memory_mb }))));
+        if (p.settings) acts.push(act("Open Settings", () => { done(false); show("settings"); }));
+        return h("div", { class: "check" },
+          h("div", { class: "check-head" },
+            h("span", { class: p.level === "stop" ? "tag tag-coral" : "tag" }, p.level === "stop" ? "Stops the game" : "Worth a look"),
+            h("strong", {}, p.title)),
+          h("p", { class: "check-detail" }, p.detail),
+          acts.length ? h("div", { class: "check-acts" }, ...acts) : null);
+      });
+      panel("dlg-panel", `Before ${inst.name} starts`,
+        !problems.length ? "All fixed" : stops ? "This won't start yet" : "One thing to look at",
+        [h("p", { class: "lede" }, !problems.length ? "Nothing left that would stop the game."
+          : stops ? "Minecraft would stop while loading. Each one has a fix; you can also play anyway."
+          : "Minecraft starts, but this may cause trouble."),
+         problems.length ? h("div", { class: "checks" }, ...rows) : null,
+         h("p", { class: "opt-note" }, "This check can be switched off in Settings.")],
+        [h("button", { class: "btn btn-line", type: "button", onclick: () => done(false) }, "Not now"),
+         h("button", { class: stops ? "btn btn-line" : "btn btn-gold", type: "button", onclick: () => done(true) }, icon("play"), stops ? "Play anyway" : "Play")]);
+    };
+    draw(first);
+  });
+}
+
+// ---------------------------------------------------------------- picking a version
+
+// Every version of a mod, with the one the launcher suggests and why: the newest full release that fits, or after a
+// crash this mod was named in, the release before the installed one.
+async function openVersions(inst, mod, crashed) {
+  const id = "dlg-versions";
+  const v = { all: false, res: null, error: "", busy: "" };
+  const draw = () => {
+    const res = v.res;
+    if (!res) {
+      return panel(id, mod.title, "Pick a version", v.error ? h("p", { class: "form-error", role: "alert" }, v.error) : waitLine(`Looking up every version of ${mod.title}`), []);
+    }
+    const fits = res.versions.filter((r) => r.fits);
+    const others = res.versions.length - fits.length;
+    const shown = v.all || !fits.length ? res.versions : fits;
+    const row = (r) => {
+      const picked = r.id === res.suggested;
+      return h("div", { class: "irow ver-row" },
+        h("div", { class: "irow-main" },
+          h("div", { class: "irow-title" }, h("span", {}, r.number),
+            r.channel !== "release" ? h("span", { class: "kind" }, r.channel) : null,
+            picked ? h("span", { class: "tag" }, "Suggested") : null,
+            r.installed ? h("span", { class: "tag tag-mint" }, "Installed") : null),
+          h("div", { class: "irow-sub" }, [r.date ? day(r.date) : "", r.games ? `for ${r.games}` : "", r.fits ? "" : "won't load here"].filter(Boolean).join("  ·  "))),
+        h("div", { class: "irow-side" },
+          r.installed ? null : h("button", {
+            class: picked ? "btn btn-sm btn-gold" : "btn btn-sm btn-line", type: "button",
+            disabled: !!v.busy || inst.running, title: inst.running ? "Close Minecraft to change mods" : `Install ${r.number}`,
+            onclick: () => install(r),
+          }, v.busy === r.id ? "Installing" : "Install")));
+    };
+    panel(id, mod.title, "Pick a version", [
+      h("p", { class: "lede" }, res.reason),
+      shown.length ? h("div", { class: "ilist ver-list" }, ...shown.map(row)) : h("p", { class: "fr-note" }, "No versions listed."),
+      fits.length && others ? h("button", { class: "btn-text", type: "button", onclick: () => { v.all = !v.all; draw(); } },
+        v.all ? "Only show versions that fit" : `Show ${plural(others, "version")} for other Minecraft versions`) : null,
+      v.error ? h("p", { class: "form-error", role: "alert" }, v.error) : null,
+    ], []);
+  };
+  const install = async (r) => {
+    if (!r.fits && !(await ask(`Install ${r.number}?`, `It's made for ${r.games || "another Minecraft version"}, and this instance is ${inst.version}. Minecraft will probably stop while loading.`, "Install anyway"))) return;
+    v.busy = r.id;
+    v.error = "";
+    draw();
+    try {
+      await invoke("install_mod", { instance: inst.id, source: mod.source, project: mod.project, kind: mod.kind || "mod", title: mod.title, icon: mod.icon || "", version: r.id });
+      toast(`${mod.title} ${r.number} is installed.`, "good");
+      $(`#${id}`).close();
+      await afterModChange(inst.id);
+    } catch (err) {
+      v.error = String(err);
+    }
+    v.busy = "";
+    if ($(`#${id}`).open) draw();
+  };
+  draw();
+  try {
+    v.res = await invoke("mod_versions", { instance: inst.id, source: mod.source, project: mod.project, kind: mod.kind || "mod", current: mod.version || "", crashed: !!crashed });
+  } catch (err) {
+    v.error = String(err);
+  }
+  // Closed while it looked: stays closed.
+  if ($(`#${id}`).open) draw();
+}
+
+/** Lists that show an instance's mods catch up after one changed. */
+async function afterModChange(id) {
+  const m = state.mods;
+  if (m.instance === id) {
+    m.updatesFor = "";
+    await loadInstalled();
+    if (state.view === "mods") {
+      if (m.tab === "installed") renderInstalled();
+      else renderResults();
+    }
+  }
+  if (ins.id === id && $("#dlg-inst").open) {
+    await loadInstContent();
+    renderInst();
+  }
+}
+
+// ---------------------------------------------------------------- updates, with what they change
+
+/** The author's notes for a version, as a fold-out under its row. */
+function notes(summary, text) {
+  if (!text?.trim()) return null;
+  const body = h("div", { class: "md notes-md" });
+  body.append(safeHtml(markdown(text)));
+  return h("details", { class: "notes" }, h("summary", {}, summary), body);
+}
+
+/** Update all: each update with its notes first, ticked; untick any to keep as it is. */
+function reviewUpdates(rows) {
+  const inst = modsInstance();
+  if (!inst || !rows.length) return;
+  const keep = new Set();
+  const go = h("button", { class: "btn btn-gold", type: "button", onclick: () => {
+    $("#dlg-panel").close();
+    updateMods(rows.map((x) => x.file).filter((f) => !keep.has(f)));
+  } });
+  // Ticking a box only changes the button, so focus stays where it was.
+  const sync = () => {
+    const n = rows.length - keep.size;
+    go.disabled = !n;
+    go.replaceChildren(icon("download"), n ? `Update ${n}` : "Nothing ticked");
+  };
+  sync();
+  panel("dlg-panel", inst.name, plural(rows.length, "update"), [
+    h("p", { class: "lede" }, "What each new version changes, in its author's words. Untick any you'd rather keep as it is."),
+    h("div", { class: "ilist upd-list" }, ...rows.map((x, i) => {
+      const u = state.mods.updates.get(x.file);
+      return h("div", { class: "irow upd" },
+        h("input", { type: "checkbox", id: `upd-${i}`, checked: true, onchange: (ev) => { if (ev.target.checked) keep.delete(x.file); else keep.add(x.file); sync(); } }),
+        h("div", { class: "irow-main" },
+          h("div", { class: "irow-title" }, h("label", { for: `upd-${i}` }, x.title), u.big ? h("span", { class: "tag" }, "Big update") : null),
+          h("div", { class: "irow-sub" }, u.from ? `${u.from} to ${u.version}` : `To ${u.version}`),
+          notes("What's new", u.changelog)));
+    })),
+    rows.some((x) => state.mods.updates.get(x.file).big) ? h("p", { class: "opt-note" }, "A big update is a new main version of a mod (2.x to 3.x): its settings, or worlds made with it, may need a look afterwards.") : null,
+  ], [
+    h("button", { class: "btn btn-line", type: "button", "data-close": "" }, "Cancel"),
+    go,
+  ]);
+}
+
+// ---------------------------------------------------------------- import from other launchers
+
+const imp = { list: null, error: "", busy: "", lookError: "", choice: new Map() };
+
+async function openImport() {
+  Object.assign(imp, { list: null, error: "", busy: "", lookError: "" });
+  drawImport();
+  try {
+    imp.list = await invoke("import_scan");
+  } catch (err) {
+    imp.error = String(err);
+    imp.list = [];
+  }
+  drawImport();
+}
+
+function drawImport() {
+  // Once the list is in, only an import panel that's still open is redrawn; a closed one stays closed.
+  const dlg = $("#dlg-panel");
+  if (imp.list !== null && !(dlg.open && dlg.dataset.owner === "import")) return;
+  const field = h("input", { id: "imp-path", placeholder: OS === "windows" ? "C:\\Users\\you\\AppData\\Roaming\\.minecraft" : "~/.minecraft", spellcheck: "false", autocomplete: "off" });
+  const look = async (ev) => {
+    ev.preventDefault();
+    const path = field.value.trim();
+    if (!path) return;
+    imp.lookError = "";
+    try {
+      const f = await invoke("import_inspect", { path });
+      imp.list = [f, ...(imp.list || []).filter((x) => x.path.toLowerCase() !== f.path.toLowerCase())];
+    } catch (err) {
+      imp.lookError = String(err);
+    }
+    drawImport();
+  };
+  panel("dlg-panel", "Import", "From other launchers", [
+    h("p", { class: "lede" }, "Copies instances from the other launchers on this PC: mods, worlds, settings and all. The originals stay exactly as they are."),
+    imp.list === null ? waitLine("Looking in the Modrinth App, Prism Launcher, CurseForge and the Minecraft Launcher")
+      : imp.list.length ? h("div", { class: "ilist imp-list" }, ...imp.list.map(importRow))
+      : h("p", { class: "fr-note" }, imp.error || "No other launcher's instances turned up on this PC. If yours keeps them somewhere else, paste the folder below."),
+    h("form", { class: "imp-look", onsubmit: look },
+      h("label", { for: "imp-path" }, "Somewhere else? Paste the game folder (the one with mods and saves in it)"),
+      h("div", { class: "opt-form" }, field, h("button", { class: "btn btn-line", type: "submit" }, "Look"))),
+    imp.lookError ? h("p", { class: "form-error", role: "alert" }, imp.lookError) : null,
+    h("p", { class: "opt-note" }, "Close the other launcher's game first, so its worlds are copied whole."),
+  ], [], "import");
+}
+
+function importRow(f) {
+  const pick = imp.choice.get(f.path) || { version: f.version, loader: f.loader || (f.mods ? "fabric" : "vanilla") };
+  imp.choice.set(f.path, pick);
+  const known = !!(f.version && f.loader);
+  const what = known ? `${f.loader === "vanilla" ? "Minecraft" : LOADER[f.loader] || f.loader} ${f.version}` : "Version not known";
+  const sub = [f.from, what, plural(f.mods, "mod"), f.worlds ? plural(f.worlds, "world") : ""].filter(Boolean).join("  ·  ");
+  const busy = imp.busy === f.path;
+  const ask = known ? null : h("div", { class: "imp-ask" },
+    h("label", {}, "Minecraft ", h("input", { value: pick.version, placeholder: "1.21.11", spellcheck: "false", oninput: (ev) => { pick.version = ev.target.value.trim(); } })),
+    h("label", {}, "Loader ", h("select", { onchange: (ev) => { pick.loader = ev.target.value; } },
+      ...Object.entries(LOADER).map(([k, label]) => h("option", { value: k, selected: k === pick.loader }, label)))));
+  return h("div", { class: "irow imp-row" },
+    h("div", { class: "irow-main" },
+      h("div", { class: "irow-title" }, h("span", {}, f.name), f.imported ? h("span", { class: "tag tag-mint" }, "Copied") : null),
+      h("div", { class: "irow-sub", title: f.path }, sub),
+      ask),
+    h("div", { class: "irow-side" },
+      h("button", { class: f.imported ? "btn btn-sm btn-line" : "btn btn-sm btn-gold", type: "button", disabled: !!imp.busy, onclick: () => importOne(f, pick) },
+        busy ? "Copying" : f.imported ? "Copy again" : "Copy in")));
+}
+
+async function importOne(f, pick) {
+  if (!pick.version) return toast("Type the Minecraft version it runs first.", "bad");
+  imp.busy = f.path;
+  drawImport();
+  try {
+    const inst = await invoke("import_instance", {
+      path: f.path, name: f.name, version: pick.version, loader: pick.loader,
+      loaderVersion: pick.loader === f.loader && pick.version === f.version ? f.loader_version : "",
+    });
+    f.imported = true;
+    await refresh();
+    toast(`${inst.name} is copied in as its own instance.`, "good", { label: "Show it", run: () => { $("#dlg-panel").close(); select(inst.id); show("play"); } });
+  } catch (err) {
+    fail(err);
+  }
+  imp.busy = "";
+  drawImport();
+}
+
+// ---------------------------------------------------------------- moving to another Minecraft version
+
+const mv = { for: "", target: "", check: null, busy: "", error: "", fetching: false };
+
+/** The Options tab's part for moving an instance to another version: a check, then a copy on that version. */
+function moveSection(inst, waiting, box) {
+  if (mv.for !== inst.id) Object.assign(mv, { for: inst.id, target: "", check: null, busy: "", error: "" });
+  if (!state.versions && !mv.fetching) {
+    mv.fetching = true;
+    invoke("get_versions")
+      .then((v) => { state.versions = v; })
+      .catch((err) => { mv.error = `Couldn't get Minecraft's version list: ${err}`; })
+      .finally(() => { mv.fetching = false; if (ins.tab === "options" && ins.id === inst.id) renderOptions(box); });
+  }
+  const releases = (state.versions?.versions || []).filter((v) => v.type === "release" && v.id !== inst.version).map((v) => v.id).slice(0, 40);
+  if (!mv.target || !releases.includes(mv.target)) mv.target = releases[0] || "";
+  const c = mv.check?.target === mv.target ? mv.check : null;
+  const names = (list) => list.map((m) => m.title).join(", ");
+  const total = c ? c.ready.length + c.missing.length + c.unknown.length : 0;
+  const pick = h("select", { id: "mv-target", disabled: !!mv.busy, onchange: (ev) => { mv.target = ev.target.value; mv.error = ""; renderOptions(box); } },
+    ...releases.map((id) => h("option", { value: id, selected: id === mv.target }, id)));
+  const check = async () => {
+    mv.busy = "check";
+    mv.error = "";
+    renderOptions(box);
+    try {
+      mv.check = await invoke("move_check", { instance: inst.id, target: mv.target });
+    } catch (err) {
+      mv.error = String(err);
+    }
+    mv.busy = "";
+    if (ins.tab === "options") renderOptions(box);
+  };
+  const make = async () => {
+    mv.busy = "move";
+    mv.error = "";
+    renderOptions(box);
+    try {
+      const r = await invoke("move_instance", { instance: inst.id, target: mv.target });
+      await refresh();
+      const extra = [r.waiting ? `${plural(r.waiting, "mod")} will be added when ${r.waiting === 1 ? "it's" : "they're"} out` : "", r.failed.length ? `couldn't add ${r.failed.join(", ")}` : ""].filter(Boolean).join("; ");
+      toast(`${r.instance.name} is ready${extra ? `: ${extra}` : ""}.`, "good", { label: "Open it", run: () => { select(r.instance.id); openInstance(r.instance.id); } });
+      mv.check = null;
+    } catch (err) {
+      mv.error = String(err);
+    }
+    mv.busy = "";
+    if (ins.tab === "options") renderOptions(box);
+  };
+  return h("section", { class: "opt" },
+    h("div", { class: "opt-head" }, h("h3", {}, "Move to another version")),
+    h("p", { class: "opt-note" }, `Makes a copy of ${inst.name} on another Minecraft version, with its worlds, settings and packs, and each mod at its version for that Minecraft. This instance stays as it is.`),
+    releases.length ? h("div", { class: "opt-form mv-form" },
+      h("label", { class: "mv-label", for: "mv-target" }, "Minecraft"), pick,
+      h("button", { class: "btn btn-line", type: "button", disabled: !!mv.busy || !mv.target, onclick: check }, mv.busy === "check" ? "Checking" : "Check the mods"))
+      : mv.fetching ? waitLine("Getting Minecraft's version list") : null,
+    c ? h("div", { class: "mv-result" },
+      h("p", {}, total ? `${c.ready.length} of ${plural(total, "mod")} have a version for ${c.target}.` : `No mods to move: it's a plain copy on ${c.target}.`),
+      c.missing.length ? h("p", { class: "opt-note" }, `Not out for ${c.target} yet: ${names(c.missing)}. They're left out for now, and the launcher tells you when each one is out.`) : null,
+      c.unknown.length ? h("p", { class: "opt-note" }, `Not on Modrinth or CurseForge, so they come along switched off: ${names(c.unknown)}.`) : null,
+      h("button", { class: "btn btn-gold", type: "button", disabled: !!mv.busy, onclick: make }, mv.busy === "move" ? "Making the copy" : `Make a copy on ${c.target}`)) : null,
+    mv.error ? h("p", { class: "form-error", role: "alert" }, mv.error) : null,
+    waiting.length ? h("div", { class: "mv-result" },
+      h("p", {}, `Waiting for ${names(waiting)}.`),
+      h("p", { class: "opt-note" }, "They had no version for this Minecraft when it was moved. The launcher looks every few hours and tells you when one is out."),
+      h("button", { class: "btn-text", type: "button", onclick: () => checkWaiting(true) }, "Look now")) : null);
+}
+
+/** Mods a moved instance is waiting for: a message for each one that's out now, with a button to add it. */
+async function checkWaiting(now) {
+  const at = Number(remember("waiting-at") || 0);
+  if (!now && Date.now() - at < 6 * 3600_000) return;
+  remember("waiting-at", String(Date.now()));
+  const list = await invoke("waiting_check").catch(() => []);
+  if (now && !list.length) toast("Nothing new yet. The launcher keeps looking.");
+  for (const a of list) {
+    toast(`${a.title} ${a.version} is out for ${a.instance_name}.`, "good", { label: "Add it", run: async () => {
+      try {
+        await invoke("install_mod", { instance: a.instance, source: a.source, project: a.project, kind: "mod", title: a.title, icon: a.icon });
+        await invoke("waiting_forget", { instance: a.instance, project: a.project });
+        toast(`${a.title} is in ${a.instance_name}.`, "good");
+        await afterModChange(a.instance);
+      } catch (err) {
+        fail(err);
+      }
+    } });
+  }
+}
+
+// ---------------------------------------------------------------- party
+
+// Friends start together: the leader shares an instance's mods as a share code and picks a server; the others get
+// the mods with the code and say they're ready; Start opens everyone's game into that server a few seconds later.
+const party = { data: null, error: "", offset: 0, timer: 0, busy: "", started: Number(remember("party-started") || 0), seen: new Set(), form: { instance: "", server: "", label: "" }, servers: [] };
+const partyNow = () => Date.now() + party.offset;
+const partyMine = (p) => {
+  const id = p?.share ? remember(`party.${p.share}`) : "";
+  return state.instances.find((i) => i.id === id) || null;
+};
+
+const redrawParty = () => { if ($("#dlg-party").open) drawParty(); };
+
+function partyLater(ms) {
+  clearTimeout(party.timer);
+  party.timer = setTimeout(loadParty, ms);
+}
+
+async function loadParty() {
+  // Only for someone signed in with friends; otherwise there's nothing to ask the service.
+  if (!signedInAs() || !fr.data?.friends?.length) {
+    party.data = null;
+    return partyLater(60_000);
+  }
+  const inOne = !!party.data?.party;
+  if (!inOne && document.hidden) return partyLater(60_000);
+  const before = JSON.stringify([party.data?.party, party.data?.invites, party.error]);
+  try {
+    const d = await invoke("party_get");
+    party.offset = d.now - Date.now();
+    party.data = d;
+    party.error = "";
+  } catch (err) {
+    party.error = String(err);
+  }
+  const changed = JSON.stringify([party.data?.party, party.data?.invites, party.error]) !== before;
+  for (const i of party.data?.invites || []) {
+    if (party.seen.has(i.party)) continue;
+    party.seen.add(i.party);
+    toast(`${i.leaderName || "A friend"} invited you to play together${i.label ? `: ${i.label}` : ""}.`, "", { label: "See it", run: openParty });
+  }
+  partyGo();
+  // Redrawn only when something changed, so typing in the party form isn't interrupted by the polling.
+  if (changed) {
+    renderFriends();
+    redrawParty();
+  }
+  partyLater(party.data?.party ? ($("#dlg-party").open ? 3000 : 6000) : 30_000);
+}
+
+/** Starts this player's game when the leader's start time comes (once per start). */
+function partyGo() {
+  const p = party.data?.party;
+  if (!p?.startAt || p.startAt <= party.started) return;
+  const me = p.members.find((m) => m.uuid === signedInAs());
+  const inst = partyMine(p);
+  const left = p.startAt - partyNow();
+  if (!me?.ready || !inst || left < -30_000) return;
+  party.started = p.startAt;
+  remember("party-started", String(p.startAt));
+  // Only the countdown line changes each moment; the rest of the panel stays put (and keeps focus).
+  const tick = setInterval(() => {
+    const el = $("#dlg-party .party-count");
+    if (el) el.textContent = `Starting in ${Math.max(1, Math.ceil((p.startAt - partyNow()) / 1000))}`;
+    else redrawParty();
+  }, 250);
+  setTimeout(() => {
+    clearInterval(tick);
+    if ($("#dlg-party").open) $("#dlg-party").close();
+    play(inst.id, p.server ? { server: p.server } : null);
+  }, Math.max(0, left));
+}
+
+async function partyDo(cmd, args) {
+  party.busy = cmd;
+  redrawParty();
+  try {
+    const d = await invoke(cmd, args || {});
+    party.offset = d.now - Date.now();
+    party.data = d;
+    party.error = "";
+    partyGo();
+    renderFriends();
+  } catch (err) {
+    party.error = String(err);
+  }
+  party.busy = "";
+  redrawParty();
+  partyLater(3000);
+}
+
+function openParty() {
+  party.error = "";
+  drawParty();
+  loadParty();
+  const inst = current();
+  if (inst && !party.form.instance) party.form.instance = inst.id;
+  loadPartyServers();
+}
+
+async function loadPartyServers() {
+  const id = party.form.instance;
+  party.servers = [];
+  if (!id) return;
+  const r = await invoke("recents", { instance: id }).catch(() => null);
+  if (party.form.instance !== id) return;
+  party.servers = (r?.servers || []).map((s) => s.address);
+  if ($("#dlg-party").open && !party.data?.party) drawParty();
+}
+
+async function startParty() {
+  const f = party.form;
+  const inst = state.instances.find((i) => i.id === f.instance);
+  if (!inst) return;
+  party.busy = "party_set";
+  party.error = "";
+  redrawParty();
+  try {
+    const made = await invoke("share_create", { instance: inst.id });
+    remember(`party.${made.code}`, inst.id);
+    if (made.leftOut?.length) toast(`Not in the share (Modrinth doesn't have them): ${made.leftOut.join(", ")}. Friends need to add those themselves.`, "bad");
+    party.busy = "";
+    await partyDo("party_set", { create: true, label: f.label, share: made.code, server: f.server });
+  } catch (err) {
+    party.error = String(err);
+    party.busy = "";
+    redrawParty();
+  }
+}
+
+/** A member gets the leader's mods as a new instance (once), then says they're ready. */
+async function partySetup(p) {
+  party.busy = "setup";
+  redrawParty();
+  try {
+    const result = await invoke("share_import", { code: p.share });
+    remember(`party.${p.share}`, result.instance.id);
+    await refresh();
+    if (result.skipped?.length) toast(`Left out (not downloadable here): ${result.skipped.join(", ")}.`, "bad");
+    party.busy = "";
+    await partyDo("party_ready", { ready: true });
+  } catch (err) {
+    party.error = String(err);
+    party.busy = "";
+    redrawParty();
+  }
+}
+
+function drawParty() {
+  const d = party.data;
+  const p = d?.party;
+  const busy = !!party.busy;
+  const err = party.error ? h("p", { class: "form-error", role: "alert" }, party.error) : null;
+  const line = (name, note, ...acts) => h("div", { class: "fr-line" }, initial(name), h("span", { class: "fr-text" }, h("strong", {}, name || "A player"), note ? h("small", {}, note) : null), ...acts);
+  const small = (label, run, gold) => h("button", { class: `btn btn-sm ${gold ? "btn-gold" : "btn-line"}`, type: "button", disabled: busy, onclick: run }, label);
+  const about = "Play on one mod setup with friends. They get your instance's mods with a share code, and when you press Start, everyone's game opens at the same time, straight into the server.";
+
+  // A party is between friends: signed out, or no friends yet, says what comes first.
+  if (!p && (!signedInAs() || (fr.data && !fr.data.friends.length))) {
+    const signedOut = !signedInAs();
+    return panel("dlg-party", "Play together", "Party", [
+      h("p", { class: "lede" }, about),
+      h("p", { class: "fr-note" }, signedOut ? "Sign in with your Minecraft account first: parties are made from your friends list." : "Add a friend first: a party is for friends who play with Anti Horizon."),
+      h("button", { class: "btn btn-line panel-act", type: "button", onclick: () => { $("#dlg-party").close(); if (signedOut) openAcctMenu(); else openFriends(); } }, signedOut ? "Accounts" : "Add friends"),
+    ], []);
+  }
+
+  if (!p) {
+    const invites = (d?.invites || []).map((i) => line(i.leaderName, [i.label, i.server ? `on ${i.server}` : "", plural(i.size, "player")].filter(Boolean).join(" · "),
+      small("Join", () => partyDo("party_answer", { party: i.party, yes: true }), true), small("No thanks", () => partyDo("party_answer", { party: i.party, yes: false }))));
+    const f = party.form;
+    const mine = state.instances.filter((i) => !i.dev);
+    if (!mine.some((i) => i.id === f.instance)) {
+      f.instance = mine[0]?.id || "";
+      if (f.instance) loadPartyServers();
+    }
+    const form = h("form", { class: "party-form", onsubmit: (ev) => { ev.preventDefault(); startParty(); } },
+      h("label", { for: "pt-inst" }, "Mods from"),
+      h("select", { id: "pt-inst", onchange: (ev) => { f.instance = ev.target.value; loadPartyServers(); } },
+        ...mine.map((i) => h("option", { value: i.id, selected: i.id === f.instance }, `${i.name} (${versionLabel(i)})`))),
+      h("label", { for: "pt-server" }, "Server (optional)"),
+      h("input", { id: "pt-server", list: "pt-servers", value: f.server, placeholder: "play.example.net", spellcheck: "false", autocomplete: "off", oninput: (ev) => { f.server = ev.target.value.trim(); } }),
+      h("datalist", { id: "pt-servers" }, ...party.servers.map((s) => h("option", { value: s }))),
+      h("label", { for: "pt-label" }, "Name (optional)"),
+      h("input", { id: "pt-label", value: f.label, maxlength: "48", placeholder: "Friday SMP", autocomplete: "off", oninput: (ev) => { f.label = ev.target.value; } }),
+      h("button", { class: "btn btn-gold", type: "submit", disabled: busy || !mine.length }, party.busy === "party_set" ? "Starting the party" : "Start a party"));
+    return panel("dlg-party", "Play together", "Party", [
+      h("p", { class: "lede" }, about),
+      d ? null : party.error ? null : waitLine("Looking for parties"),
+      invites.length ? h("div", { class: "fr-lists" }, h("p", { class: "fr-sec" }, "Invites"), ...invites) : null,
+      mine.length ? form : h("p", { class: "fr-note" }, "Make an instance first: the party plays on its mods."),
+      err,
+    ], []);
+  }
+
+  const me = signedInAs();
+  const meRow = p.members.find((m) => m.uuid === me);
+  const inst = partyMine(p);
+  const left = p.startAt ? p.startAt - partyNow() : -1;
+  const counting = left > 0 && left < 60_000;
+  const state_ = (m) => (m.leader ? "Leads the party" : !m.joined ? "Invited" : m.ready ? "Ready" : "Getting the mods");
+  const members = p.members.map((m) => line(m.name, state_(m),
+    p.leading && m.uuid !== me ? small(m.joined ? "Remove" : "Take back", () => partyDo("party_remove", { uuid: m.uuid })) : null));
+  const inParty = new Set(p.members.map((m) => m.uuid));
+  const canAsk = p.leading ? (fr.data?.friends || []).filter((f) => !inParty.has(f.uuid)) : [];
+  const ready = p.members.filter((m) => m.joined && m.ready).length;
+  let step = null;
+  if (!p.leading) {
+    if (!inst) step = h("button", { class: "btn btn-gold", type: "button", disabled: busy, onclick: () => partySetup(p) }, icon("download"), party.busy === "setup" ? "Getting the mods" : "Get the party's mods");
+    else if (!meRow?.ready) step = h("button", { class: "btn btn-gold", type: "button", disabled: busy, onclick: () => partyDo("party_ready", { ready: true }) }, icon("check"), "I'm ready");
+    else step = h("button", { class: "btn btn-line", type: "button", disabled: busy, onclick: () => partyDo("party_ready", { ready: false }) }, "Not ready after all");
+  }
+  return panel("dlg-party", p.leading ? "Your party" : `${p.members.find((m) => m.leader)?.name || "A friend"}'s party`, p.label || "Party", [
+    h("p", { class: "lede" }, [inst ? `Mods: ${inst.name}` : `Mods: share code ${p.share}`, p.server ? `server ${p.server}` : "no server: everyone starts in the menu"].join(" · ")),
+    // Only a player whose game will start sees the count; anyone without the mods yet is told to catch up.
+    counting && meRow?.ready && inst ? h("p", { class: "party-count", role: "status" }, `Starting in ${Math.ceil(left / 1000)}`)
+      : counting ? h("p", { class: "fr-note", role: "status" }, `The others are starting now. Get the mods, then join them${p.server ? ` on ${p.server}` : ""}.`)
+      : null,
+    h("div", { class: "fr-lists" }, h("p", { class: "fr-sec" }, `${ready} of ${p.members.filter((m) => m.joined).length} ready`), ...members),
+    canAsk.length ? h("div", { class: "fr-lists" }, h("p", { class: "fr-sec" }, "Invite friends"),
+      ...canAsk.map((f) => line(f.name, f.online ? "Playing now" : "Offline", small("Invite", () => partyDo("party_invite", { uuid: f.uuid }))))) : null,
+    p.leading && !inst ? h("p", { class: "opt-note" }, "The instance this party started from isn't on this PC any more. End the party and start a new one.") : null,
+    step,
+    err,
+  ], [
+    h("button", { class: "btn btn-danger", type: "button", disabled: busy, onclick: async () => {
+      if (await ask(p.leading ? "End the party?" : "Leave the party?", p.leading ? "Everyone leaves it. You can start a new one any time." : "You can join again if they invite you.", p.leading ? "End it" : "Leave")) partyDo("party_leave");
+    } }, p.leading ? "End the party" : "Leave"),
+    p.leading ? h("button", { class: "btn btn-gold", type: "button", disabled: busy || !inst || counting, onclick: () => partyDo("party_start") }, icon("play"), counting ? "Starting" : `Start everyone (${ready})`) : null,
+  ]);
+}
+
+// ---------------------------------------------------------------- find (Ctrl+K)
+
+// One box for everything: instances, worlds and servers, installed mods, friends, settings and actions. Arrow keys
+// move, Enter opens, Escape closes.
+const find = { items: [], shown: [], at: 0, recents: new Map(), mods: [] };
+
+function findIndex() {
+  const items = [];
+  const add = (label, kind, sub, run) => items.push({ label, kind, sub, run, hay: `${label} ${sub} ${kind}`.toLowerCase() });
+  for (const inst of state.instances) {
+    add(inst.name, "Instance", versionLine(inst), () => { select(inst.id); show("play"); openInstance(inst.id); });
+    if (!inst.running) add(`Play ${inst.name}`, "Play", versionLine(inst), () => { select(inst.id); show("play"); play(inst.id); });
+    const r = find.recents.get(inst.id);
+    if (!inst.running && r) {
+      if (quickWorlds(inst.version)) for (const w of r.worlds) add(w.id, "World", `in ${inst.name}`, () => { select(inst.id); show("play"); play(inst.id, { world: w.id }); });
+      for (const s of r.servers) add(s.name, "Server", `${s.address} · in ${inst.name}`, () => { select(inst.id); show("play"); play(inst.id, { server: s.address }); });
+    }
+  }
+  const ONE = { mod: "Mod", resourcepack: "Resource pack", shader: "Shader pack" };
+  for (const x of find.mods) {
+    add(x.title, ONE[x.kind] || "Mod", `in ${x.instanceName}${x.enabled ? "" : " · switched off"}`, () => showInstalled(x.instance, x.kind, x.title));
+  }
+  for (const f of fr.data?.friends || []) {
+    add(f.name || "A friend", "Friend", f.online ? [f.version, f.server && `on ${f.server}`].filter(Boolean).join(" · ") : "Offline", () => (f.online && f.server ? joinFriend(f) : openFriends()));
+  }
+  for (const [view, name] of Object.entries(PAGES)) add(name, "Page", "Go to", () => show(view));
+  add("Screenshots", "Page", "Go to", () => show("shots"));
+  for (const row of $$("#view-settings .setting")) {
+    const label = $("label:not(.switch), .label", row)?.textContent?.trim();
+    if (!label || row.hidden) continue;
+    add(label, "Setting", $("p", row)?.textContent?.trim().slice(0, 90) || "Settings", () => {
+      show("settings");
+      row.scrollIntoView({ block: "center" });
+      $("input, button, select", row)?.focus();
+    });
+  }
+  add("New instance", "Action", "Pick a Minecraft version and a loader", openNew);
+  add("From other launchers", "Action", "Copy instances from the Modrinth App, Prism, CurseForge or the Minecraft Launcher", openImport);
+  add("Join with a code", "Action", "Get the instance a friend shared", openCodeDialog);
+  add("Party", "Action", "Start or join a party with friends", openParty);
+  add("Add a friend", "Action", "By their Minecraft name", openFriends);
+  const here = current();
+  if (here && !here.dev) add("Check for mod updates", "Action", `In ${here.name}`, () => showInstalled(here.id, "mod", ""));
+  add("Open the launcher folder", "Action", "Instances, game files and Java", () => invoke("open_data_folder").catch(fail));
+  find.items = items;
+}
+
+/** The Mods page's Installed tab for one instance, searched for one name. */
+function showInstalled(instance, kind, query) {
+  const m = state.mods;
+  if (m.instance !== instance) {
+    m.instance = instance;
+    m.updates = new Map();
+    m.updatesFor = "";
+  }
+  Object.assign(m, { kind, category: "", filter: "all", query, tab: "installed" });
+  $("#mods-q").value = query;
+  for (const t of $$("#view-mods [role=tab]")) t.setAttribute("aria-selected", String(t.dataset.tab === "installed"));
+  const kb = $(`#mods-kind [data-k="${kind}"]`);
+  if (kb) pressed("#mods-kind", kb);
+  const fb = $('#inst-filter [data-f="all"]');
+  if (fb) pressed("#inst-filter", fb);
+  show("mods");
+}
+
+function findDraw() {
+  const q = $("#find-q").value.trim().toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  let list = find.items;
+  if (words.length) {
+    const score = (it) => {
+      const l = it.label.toLowerCase();
+      return (l === q ? 0 : l.startsWith(q) ? 1 : l.split(/\W+/).some((w) => w.startsWith(words[0])) ? 2 : 3) + (it.kind === "Setting" ? 0.5 : 0);
+    };
+    list = list.filter((it) => words.every((w) => it.hay.includes(w))).sort((a, b) => score(a) - score(b));
+  } else {
+    // Nothing typed: the instances first, then the pages.
+    list = list.filter((it) => it.kind === "Play" || it.kind === "Page" || it.kind === "Action");
+  }
+  find.shown = list.slice(0, 40);
+  find.at = Math.min(find.at, Math.max(0, find.shown.length - 1));
+  const box = $("#find-list");
+  if (!find.shown.length) {
+    $("#find-q").removeAttribute("aria-activedescendant");
+    return box.replaceChildren(h("p", { class: "find-none" }, `Nothing called "${$("#find-q").value.trim()}".`));
+  }
+  box.replaceChildren(...find.shown.map((it, i) => h("button", {
+    class: i === find.at ? "find-item is-active" : "find-item", type: "button", role: "option", id: `find-${i}`, tabindex: "-1",
+    "aria-selected": String(i === find.at), onclick: () => findRun(i), onpointermove: () => { if (find.at !== i) { find.at = i; findMark(); } },
+  }, h("span", { class: "find-kind" }, it.kind), h("span", { class: "find-text" }, h("strong", {}, it.label), it.sub ? h("small", {}, it.sub) : null))));
+  findMark();
+}
+
+function findMark() {
+  $$("#find-list .find-item").forEach((b, i) => {
+    b.classList.toggle("is-active", i === find.at);
+    b.setAttribute("aria-selected", String(i === find.at));
+  });
+  $("#find-q").setAttribute("aria-activedescendant", `find-${find.at}`);
+  $(`#find-${find.at}`)?.scrollIntoView({ block: "nearest" });
+}
+
+function findRun(i) {
+  const it = find.shown[i];
+  if (!it) return;
+  $("#dlg-find").close();
+  for (const d of $$("dialog[open]")) if (d.id !== "dlg-console") d.close();
+  it.run();
+}
+
+async function openFind() {
+  const dlg = $("#dlg-find");
+  if (dlg.open) return;
+  find.at = 0;
+  $("#find-q").value = "";
+  findIndex();
+  findDraw();
+  dlg.showModal();
+  $("#find-q").focus();
+  // Worlds, servers and mods arrive a moment later; the list fills in as they do.
+  const loads = state.instances.filter((i) => !i.dev).slice(0, 12).map(async (inst) => {
+    const [r, mods] = await Promise.all([
+      find.recents.has(inst.id) ? find.recents.get(inst.id) : invoke("recents", { instance: inst.id }).catch(() => null),
+      invoke("list_mods", { instance: inst.id }).catch(() => []),
+    ]);
+    if (r) find.recents.set(inst.id, r);
+    return mods.map((x) => ({ ...x, instance: inst.id, instanceName: inst.name }));
+  });
+  find.mods = (await Promise.all(loads)).flat();
+  if (dlg.open) {
+    findIndex();
+    findDraw();
+  }
+}
+
+function wireFind() {
+  const q = $("#find-q");
+  q.setAttribute("role", "combobox");
+  q.setAttribute("aria-expanded", "true");
+  $("#find-key").textContent = OS === "mac" ? "\u2318 K" : "Ctrl K";
+  $("#find-open").addEventListener("click", openFind);
+  q.addEventListener("input", () => { find.at = 0; findDraw(); });
+  q.addEventListener("keydown", (ev) => {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+      ev.preventDefault();
+      const n = find.shown.length;
+      if (!n) return;
+      find.at = (find.at + (ev.key === "ArrowDown" ? 1 : n - 1)) % n;
+      findMark();
+    } else if (ev.key === "Enter") {
+      ev.preventDefault();
+      findRun(find.at);
+    }
+  });
+  $("#dlg-find").addEventListener("click", (ev) => { if (ev.target.id === "dlg-find") $("#dlg-find").close(); });
+  document.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      openFind();
+    }
+  });
+}
+
 // ---------------------------------------------------------------- after a crash
 
 // What went wrong, in plain words, with the mod to blame when there is one and a button to switch it off and play.
@@ -1661,6 +2518,13 @@ async function explainCrash(id, code) {
     toast(`${c.name} is off. Switch it back on any time under Content.`);
     play(id);
   } }, `Switch off ${c.name} and play`));
+  // A culprit the launcher knows the page of can go back a version instead of being switched off.
+  const mods = inst && d.culprits.length ? await invoke("list_mods", { instance: id }).catch(() => []) : [];
+  for (const c of d.culprits) {
+    const plain = c.file.replace(/\.disabled$/, "");
+    const mod = mods.find((x) => x.file.replace(/\.disabled$/, "") === plain);
+    if (pickable(mod)) acts.push(h("button", { class: "btn btn-line", type: "button", onclick: () => { close(); openVersions(inst, mod, true); } }, `Pick another version of ${c.name}`));
+  }
   if (d.fix === "memory" || d.fix === "java") acts.push(h("button", { class: "btn btn-line", type: "button", onclick: () => { close(); show("settings"); } }, "Open Settings"));
   acts.push(h("button", { class: "btn btn-line", type: "button", onclick: () => { close(); openConsole(id); } }, icon("terminal"), "Console"));
   $("#crash-actions").replaceChildren(...acts);
@@ -1914,7 +2778,9 @@ function wire() {
   $("#dlg-login").addEventListener("close", () => invoke("login_cancel").catch(() => {}));
 
   for (const id of ["s-mem", "s-java", "s-jvm"]) $(`#${id}`).addEventListener("input", saveSettings);
-  for (const id of ["s-gc", "s-min", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends"]) $(`#${id}`).addEventListener("change", saveSettings);
+  for (const id of ["s-gc", "s-min", "s-tray", "s-check", "s-gpu", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends"]) $(`#${id}`).addEventListener("change", saveSettings);
+  $("#import-other").addEventListener("click", openImport);
+  wireFind();
   $("#fr-add").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const name = $("#fr-name").value.trim();
@@ -2144,8 +3010,21 @@ async function init() {
   renderWho();
   loadFace();
   await refresh();
-  loadFriends(true);
+  loadFriends(true).finally(() => partyLater(1500));
   setInterval(() => { if (state.view === "play" && !document.hidden && !bgMinimised) loadFriends(true); }, 60_000);
+  // On a laptop with two graphics chips, Settings offers to start Minecraft on the fast one.
+  invoke("gpus").then((g) => {
+    if (!g.fast || !g.saving) return;
+    $("#s-gpu-row").hidden = false;
+    $("#s-gpu-note").textContent = `This PC has two graphics chips. Minecraft starts on the ${g.fast} instead of the ${g.saving}, for more frames per second. Windows' own setting for Java is left alone if you've set one.`;
+  }).catch(() => {});
+  if (OS === "mac") {
+    $("label[for=s-tray]").textContent = "Wait in the menu bar while playing";
+    $("label[for=s-tray]").nextElementSibling.textContent = "While a game runs, the launcher's window closes to a small icon in the menu bar and gives back most of the memory it uses. Click the icon to bring it back or to close a game. It comes back by itself when you quit.";
+  }
+  // Mods a moved instance is waiting for: looked up a little after opening, and every few hours.
+  setTimeout(() => checkWaiting(false), 20_000);
+  setInterval(() => checkWaiting(false), EVERY_FEW_HOURS);
   const first = current();
   if (first && !first.profile && !first.last_played) setTimeout(() => prefetch(first.id), 4000);
   $("#s-update").addEventListener("click", () => (update.ready ? installUpdate() : checkUpdate(true)));
@@ -3017,9 +3896,10 @@ async function faceOf(url) {
 
 async function renderOptions(box) {
   const inst = insInst();
-  const [advice, sets] = await Promise.all([
+  const [advice, sets, waiting] = await Promise.all([
     invoke("memory_advice", { instance: ins.id }).catch(() => null),
     invoke("list_sets", { instance: ins.id }).catch(() => []),
+    invoke("waiting_list", { instance: ins.id }).catch(() => []),
   ]);
   if (ins.tab !== "options") return;
   const parts = [];
@@ -3082,6 +3962,7 @@ async function renderOptions(box) {
       pack.newer ? h("button", { class: "btn btn-gold", disabled: !!ins.packUpdating, onclick: () => updatePack(box) }, icon("download"), ins.packUpdating ? "Updating" : `Update to ${pack.latest}`) : null,
       pack.newer ? h("p", { class: "opt-note" }, "Your worlds are backed up first. Mods you added yourself, mods you switched off, your video settings and your server list stay as they are.") : null));
   }
+  if (inst && !inst.dev) parts.push(moveSection(inst, waiting, box));
   box.replaceChildren(h("div", { class: "opts" }, ...parts));
 }
 

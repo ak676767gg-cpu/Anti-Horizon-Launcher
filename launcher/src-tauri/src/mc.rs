@@ -56,6 +56,11 @@ pub fn any_running() -> bool {
     !RUNNING.lock().unwrap().is_empty()
 }
 
+/// The instances whose game is open.
+pub(crate) fn running_ids() -> Vec<String> {
+    RUNNING.lock().unwrap().iter().map(|(x, _)| x.clone()).collect()
+}
+
 /// A number that differs every call, for new file names.
 pub fn now_nanos() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
@@ -196,8 +201,8 @@ async fn manifest() -> Result<Manifest, String> {
 
 #[derive(Serialize)]
 pub struct VersionList {
-    latest_release: String,
-    latest_snapshot: String,
+    pub(crate) latest_release: String,
+    pub(crate) latest_snapshot: String,
     versions: Vec<VersionEntry>,
 }
 
@@ -284,6 +289,8 @@ pub struct Instance {
     pub preset: String,
     /// Memory for this instance alone, in MB; 0 uses the amount in Settings.
     pub memory_mb: u32,
+    /// The other launcher's game folder it was copied from, so the import list can say it's already here.
+    pub origin: String,
 }
 
 #[derive(Serialize)]
@@ -1181,6 +1188,8 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
 
 
     let log = std::fs::File::create(game.join("logs").join("launcher-output.log")).map_err(e)?;
+    // On a computer with two graphics chips: Windows' own per-app choice, set to the fast one for this Java.
+    crate::gpu::prefer(&p.java, settings.fast_gpu);
     let mut cmd = std::process::Command::new(&p.java);
     cmd.args(&jvm)
         .arg(&main_class)
@@ -1204,7 +1213,8 @@ fn watch(app: &AppHandle, id: &str, mut inst: Instance, mut child: std::process:
     progress(app, id, "Playing", 0, 0);
     crate::discord::playing(id, &inst);
     crate::friends::online(&inst);
-    if minimize {
+    // Into the tray when that's switched on; otherwise down to the taskbar.
+    if !crate::tray::game_started(app) && minimize {
         if let Some(w) = app.get_webview_window("main") {
             let _ = w.minimize();
         }
@@ -1237,6 +1247,7 @@ fn watch(app: &AppHandle, id: &str, mut inst: Instance, mut child: std::process:
             crate::friends::offline();
         }
         let _ = app2.emit("game", json!({ "id": id2, "running": false, "code": code, "forced": forced }));
+        crate::tray::game_ended(&app2);
         if let Some(w) = app2.get_webview_window("main") {
             let _ = w.unminimize();
         }
@@ -1404,9 +1415,9 @@ mod tests {
 
 /// How much memory an instance should get: a base for the game, more for each mod and for shader packs, kept well
 /// under what this computer has. Its answer and the reasons, for the instance's Options tab.
-#[tauri::command(async)]
-pub fn memory_advice(instance: String) -> Result<Value, String> {
-    let game = game_dir(&instance)?;
+/// The memory suggested for an instance, with what it's based on: (suggested MB, mods on, shader packs, this PC's MB).
+pub(crate) fn suggested_memory(instance: &str) -> Result<(u64, u64, u64, u64), String> {
+    let game = game_dir(instance)?;
     let count = |folder: &str| {
         std::fs::read_dir(game.join(folder)).into_iter().flatten().flatten().filter(|f| !f.file_name().to_string_lossy().ends_with(".disabled")).count() as u64
     };
@@ -1421,6 +1432,12 @@ pub fn memory_advice(instance: String) -> Result<Value, String> {
     let cap = if system > 0 { (system / 2).max(2048) } else { 8192 };
     want = want.clamp(2048, cap.min(16384));
     want = (want + 511) / 512 * 512;
+    Ok((want, mods, shaders, system))
+}
+
+#[tauri::command(async)]
+pub fn memory_advice(instance: String) -> Result<Value, String> {
+    let (want, mods, shaders, system) = suggested_memory(&instance)?;
     let inst = load_instance(&instance)?;
     Ok(json!({ "recommended": want, "mods": mods, "shaders": shaders, "system": system, "current": inst.memory_mb, "default": store::load_settings().memory_mb }))
 }

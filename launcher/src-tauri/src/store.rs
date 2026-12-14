@@ -56,6 +56,12 @@ pub struct Settings {
     pub prefetch: bool,
     /// Friends see that you're playing, and on which server.
     pub friends_presence: bool,
+    /// Look over the mods before each Play (clashes, wrong versions, memory) and say what would stop the game.
+    pub preflight: bool,
+    /// On a PC with two graphics chips, run Java on the faster one (Windows' own per-app setting).
+    pub fast_gpu: bool,
+    /// While a game runs, the launcher waits in the taskbar corner (the tray) instead of the taskbar.
+    pub tray: bool,
 }
 
 impl Default for Settings {
@@ -71,6 +77,9 @@ impl Default for Settings {
             discord_status: true,
             prefetch: true,
             friends_presence: true,
+            preflight: true,
+            fast_gpu: true,
+            tray: true,
         }
     }
 }
