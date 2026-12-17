@@ -153,8 +153,11 @@ pub async fn move_instance(app: AppHandle, instance: String, target: String) -> 
             .ok_or_else(|| format!("{} has no build for Minecraft {target} yet.", crate::mods::loader_label(&inst.loader)))?
     };
     let base: String = inst.name.split(" (").next().unwrap_or(&inst.name).chars().take(36).collect();
-    let mut new = mc::create_instance(format!("{base} ({target})"), target.clone(), inst.loader.clone(), loader_version)?;
+    // One that was only ever called by its version takes the new one's.
+    let name = if base == inst.version { String::new() } else { format!("{base} ({target})") };
+    let mut new = mc::create_instance(name, target.clone(), inst.loader.clone(), loader_version)?;
     new.memory_mb = inst.memory_mb;
+    crate::pictures::carry(&instance, &mut new);
     mc::save_instance(&new)?;
     let id = new.id.clone();
     let (from, to) = (game_dir(&instance)?, game_dir(&id)?);

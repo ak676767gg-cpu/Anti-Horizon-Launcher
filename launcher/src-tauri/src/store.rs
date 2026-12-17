@@ -60,8 +60,12 @@ pub struct Settings {
     pub preflight: bool,
     /// On a PC with two graphics chips, run Java on the faster one (Windows' own per-app setting).
     pub fast_gpu: bool,
-    /// While a game runs, the launcher waits in the taskbar corner (the tray) instead of the taskbar.
-    pub tray: bool,
+    /// While a game runs, the launcher waits in the taskbar corner (the tray) instead of the taskbar. Off unless
+    /// switched on: Windows tucks new icons away, so the launcher looks closed. 0.5.0 had this on for everyone and
+    /// saved it as "tray", which is left unread.
+    pub wait_in_tray: bool,
+    /// Keep a copy of the setup in its own folder, to bring back after a reinstall (keep.rs).
+    pub keep_setup: bool,
 }
 
 impl Default for Settings {
@@ -79,7 +83,8 @@ impl Default for Settings {
             friends_presence: true,
             preflight: true,
             fast_gpu: true,
-            tray: true,
+            wait_in_tray: false,
+            keep_setup: true,
         }
     }
 }
@@ -120,6 +125,11 @@ pub fn open_data_folder() {
 pub fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"') {
         return Err("Only https links can be opened.".into());
+    }
+    // Tests read the link from a file instead of opening a browser.
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os("AH_LINKS") {
+        return std::fs::write(file, &url).map_err(e);
     }
     crate::platform::open_link(&url).map_err(e)?;
     Ok(())

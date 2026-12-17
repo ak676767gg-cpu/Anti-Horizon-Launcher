@@ -84,11 +84,15 @@ pub fn open_replays(instance: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The "ahshot" address: /<instance>/<file> answers with that screenshot, anything else with 404.
+/// The "ahshot" address: /<instance>/<file> answers with that screenshot, /.picture/<instance> with the picture its player
+/// gave it, anything else with 404.
 pub fn serve(request: &tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
     let raw = request.uri().path().trim_start_matches('/');
     let decoded = percent_decode(raw);
-    let found = decoded.split_once('/').and_then(|(inst, file)| path(inst, file).ok()).and_then(|p| std::fs::read(&p).ok().map(|b| (p, b)));
+    let found = decoded
+        .split_once('/')
+        .and_then(|(inst, file)| if inst == ".picture" { crate::pictures::file(file).ok() } else { path(inst, file).ok() })
+        .and_then(|p| std::fs::read(&p).ok().map(|b| (p, b)));
     match found {
         Some((p, bytes)) => {
             let png = p.extension().map(|x| x.eq_ignore_ascii_case("png")).unwrap_or(false);

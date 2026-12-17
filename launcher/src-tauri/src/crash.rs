@@ -213,7 +213,7 @@ pub fn crash_report(id: String) -> Result<Option<Diagnosis>, String> {
         let wants = wants.map(|n| format!("Java {n}")).unwrap_or_else(|| "a newer Java".into());
         return Ok(d(
             format!("Something here needs {wants}"),
-            format!("A mod in this instance was built for {wants}, newer than the Java the game started with. If Settings names a Java of its own, clear it so the launcher uses Mojang's, or remove the mod."),
+            format!("A mod in this version was built for {wants}, newer than the Java the game started with. If Settings names a Java of its own, clear it so the launcher uses Mojang's, or remove the mod."),
             Vec::new(),
             "java",
         ));

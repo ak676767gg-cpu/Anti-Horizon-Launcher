@@ -902,7 +902,7 @@ pub async fn mod_versions(instance: String, source: String, project: String, kin
             Some(r) => (r.id.clone(), "The release before yours. This mod was named in the last crash, so an older version may run.".to_string()),
             None => match fits.iter().filter(release).find(|r| !r.installed) {
                 Some(r) => (r.id.clone(), "Another full release than yours, since this mod was named in the last crash.".to_string()),
-                None => (String::new(), "This is the only version for this instance. Switching the mod off is the way to play.".to_string()),
+                None => (String::new(), "This is the only one for your Minecraft version. Switching the mod off is the way to play.".to_string()),
             },
         }
     } else if let Some(r) = fits.iter().find(release) {
@@ -921,7 +921,7 @@ pub async fn mod_versions(instance: String, source: String, project: String, kin
 // ---------------------------------------------------------------- modpacks
 
 /// Sites a Modrinth pack may download from (the .mrpack format's own allow-list).
-fn pack_url_ok(url: &str) -> bool {
+pub(crate) fn pack_url_ok(url: &str) -> bool {
     url.starts_with("https://") && ["cdn.modrinth.com", "github.com", "raw.githubusercontent.com", "gitlab.com"].contains(&net::host(url))
 }
 
@@ -1252,7 +1252,7 @@ pub async fn pack_update(app: AppHandle, instance: String) -> Result<PackResult,
     if crate::mc::is_running(&instance) {
         return Err("Close Minecraft before updating the modpack.".into());
     }
-    let o: PackOrigin = read_json(&origin_path(&instance)?).ok_or("This instance isn't linked to a modpack.")?;
+    let o: PackOrigin = read_json(&origin_path(&instance)?).ok_or("This version isn't linked to a modpack.")?;
     let (newest, _) = newest_pack(&o.project).await?;
     let files = newest.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
     let f = files.iter().find(|f| f.get("primary").and_then(Value::as_bool) == Some(true)).or(files.first()).ok_or("That version has no file.")?;

@@ -286,7 +286,13 @@ pub async fn cosmetics_get() -> Result<Mine, String> {
     let mine = signed(&account, reqwest::Method::GET, None).await;
     let store = store_items().await;
     let (look, owned, problem) = match mine {
-        Ok((look, owned)) => (look, owned, None),
+        Ok((look, owned)) => {
+            // The game reads this PC's copy first, so it follows what the service has.
+            if look != saved_here(&account.uuid) {
+                tell_game(&account.uuid, &look);
+            }
+            (look, owned, None)
+        }
         Err(Fail::Refused(why)) => (saved_here(&account.uuid), json!([]), Some(why)),
         Err(Fail::Offline(why)) => (saved_here(&account.uuid), json!([]), Some(format!("{why}. This is what this PC saved last."))),
     };
@@ -353,7 +359,7 @@ mod tests {
                 Ok((look, _)) => look,
                 Err(Fail::Offline(m) | Fail::Refused(m)) => panic!("{m}"),
             };
-            let want = Look { cape: Some("crimson".into()), wings: Some("angel".into()), head: Some("halo".into()) };
+            let want = Look { cape: None, wings: Some("angel".into()), head: Some("halo".into()) };
             assert_eq!(ok(signed(&account, reqwest::Method::PUT, Some(&want)).await), want);
             assert_eq!(ok(signed(&account, reqwest::Method::GET, None).await), want);
             // A paid piece nobody bought is refused.

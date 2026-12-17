@@ -5,10 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Anti Horizon Launcher</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="shell.css">
 <script src="preview3d.js" defer></script>
+<script src="shell.js" defer></script>
+<script src="welcome.js" defer></script>
 <script src="app.js" defer></script>
 </head>
-<body class="booting">
+<body class="booting opening-on">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z" fill="currentColor" stroke="none"/></symbol>
@@ -20,6 +23,7 @@
     <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 3 3.5 7.5v9L12 21l8.5-4.5v-9z"/><path d="M3.5 7.5 12 12l8.5-4.5M12 12v9"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5c.6 4.4 2.1 5.9 6.5 6.5-4.4.6-5.9 2.1-6.5 6.5-.6-4.4-2.1-5.9-6.5-6.5 4.4-.6 5.9-2.1 6.5-6.5z"/><path d="M18.5 15.5c.3 1.9.9 2.5 2.8 2.8-1.9.3-2.5.9-2.8 2.8-.3-1.9-.9-2.5-2.8-2.8 1.9-.3 2.5-.9 2.8-2.8z"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20c1.4-3.6 4.2-5.4 7.5-5.4s6.1 1.8 7.5 5.4"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.6"/><path d="M2.5 19.5c1-3.5 3.5-5.2 6.5-5.2s5.5 1.7 6.5 5.2"/><path d="M15.5 5.2a3.6 3.6 0 0 1 0 6.6M17.8 14.8c1.8.7 3 2.3 3.7 4.7"/></symbol>
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4l2 2.5h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
@@ -31,14 +35,10 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-    <!-- Bends the view through the glass bar a little, like real glass. -->
-    <filter id="refract" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.012 0.03" numOctaves="2" seed="7" result="noise"/>
-      <feGaussianBlur in="noise" stdDeviation="1.5" result="soft"/>
-      <feDisplacementMap in="SourceGraphic" in2="soft" scale="22" xChannelSelector="R" yChannelSelector="G"/>
-    </filter>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2H5z"/><path d="M10 21h4"/></symbol>
+    <symbol id="i-hanger" viewBox="0 0 24 24"><path d="M9.5 6.5A2.5 2.5 0 1 1 12 9v2L3.8 16.4A1.4 1.4 0 0 0 4.6 19h14.8a1.4 1.4 0 0 0 .8-2.6L12 11"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="m4.5 17.5 4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5"/></symbol>
-    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 3.5v2.3M12 18.2v2.3M3.5 12h2.3M18.2 12h2.3M6 6l1.6 1.6M16.4 16.4 18 18M6 18l1.6-1.6M16.4 7.6 18 6"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.8"/><path d="M10.3 5.3 10.5 2.9 13.5 2.9 13.7 5.3 15.6 6.1 17.3 4.5 19.5 6.7 17.9 8.4 18.7 10.3 21.1 10.5 21.1 13.5 18.7 13.7 17.9 15.6 19.5 17.3 17.3 19.5 15.6 17.9 13.7 18.7 13.5 21.1 10.5 21.1 10.3 18.7 8.4 17.9 6.7 19.5 4.5 17.3 6.1 15.6 5.3 13.7 2.9 13.5 2.9 10.5 5.3 10.3 6.1 8.4 4.5 6.7 6.7 4.5 8.4 6.1z"/></symbol>
     <symbol id="i-history" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/><path d="M4.5 4.5V9H9M12 8v4.5l3 2"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="14" r="3.5"/><path d="m10.5 11.5 8-8M15.5 6.5l2.5 2.5M13 9l2 2"/></symbol>
     <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
@@ -46,225 +46,178 @@
   </defs>
 </svg>
 
-<!-- A black hole from the game behind every section; two layers so they crossfade. -->
-<div class="bg" id="bg" aria-hidden="true"><div class="bg-img"></div><div class="bg-img"></div></div>
-
-<!-- The opening: a white-hot core flares, throws off a shockwave and sparks, collapses into a black hole, and the
-     title arrives. Drawn by CSS from the very first frame; app.js adds the sparks and lets a click skip it. -->
-<div class="opening" id="opening" aria-hidden="true">
-  <div class="opening-curtain"></div>
-  <div class="opening-stage">
-    <div class="flare"></div>
-    <div class="wave"></div>
-    <div class="wave wave-2"></div>
-    <div class="core"></div>
-    <div class="horizon"></div>
-    <div class="sparks" id="sparks"></div>
-  </div>
-  <div class="opening-mark">
-    <b><span style="--i:0">A</span><span style="--i:1">N</span><span style="--i:2">T</span><span style="--i:3">I</span><span style="--i:4">&nbsp;</span><span style="--i:5">H</span><span style="--i:6">O</span><span style="--i:7">R</span><span style="--i:8">I</span><span style="--i:9">Z</span><span style="--i:10">O</span><span style="--i:11">N</span></b>
-    <i></i>
-    <em>Launcher</em>
-  </div>
+<!-- Behind everything: the stars, the art of the version on the Play page, and you (in the Wardrobe). shell.js places them. -->
+<div class="sky" id="sky" aria-hidden="true">
+  <canvas class="stars" id="stars-far"></canvas>
+  <canvas class="stars" id="stars-near"></canvas>
+  <span class="meteor" id="meteor"></span>
+  <div class="art none" id="art"><div class="art-fade" id="art-fade"><div class="art-in" id="art-in"></div><div class="art-shade"></div></div></div>
+  <div class="you" id="you"><canvas width="600" height="600"></canvas></div>
 </div>
 
-<header class="topbar" data-tauri-drag-region>
-  <div class="brand" data-tauri-drag-region>
-    <img src="logo.png" alt="" width="30" height="30">
-    <div><b>Anti Horizon</b><span>Launcher</span></div>
+<!-- The start: a shooting star crosses the dark and writes the name behind it. Drawn by CSS from the first frame; app.js
+     lets a click or key skip it. -->
+<div class="opening" id="opening" aria-hidden="true"><span class="meteor"></span></div>
+
+<header class="top" data-tauri-drag-region>
+  <div class="top-left" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region><img id="brand-logo" alt="" width="30" height="30" hidden><span>Anti Horizon</span></div>
+    <button class="top-btn" id="bell" type="button" aria-expanded="false" aria-controls="bell-menu" aria-label="Notifications" title="Notifications"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="bell-dot" id="bell-dot" hidden></span></button>
+    <div class="drop bell-menu" id="bell-menu" role="group" aria-label="Notifications" hidden></div>
   </div>
-  <nav class="glass tabs-nav" aria-label="Sections">
-    <span class="tab-lens" aria-hidden="true"></span>
-    <button class="nav-item" data-view="play" aria-current="page"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Play</button>
-    <button class="nav-item" data-view="mods"><svg class="i" aria-hidden="true"><use href="#i-cube"/></svg>Mods</button>
-    <button class="nav-item" data-view="skins"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>Skins</button>
-    <button class="nav-item" data-view="cosmetics"><svg class="i" aria-hidden="true"><use href="#i-spark"/></svg>Cosmetics</button>
-    <button class="nav-item" data-view="shots"><svg class="i" aria-hidden="true"><use href="#i-image"/></svg>Screenshots</button>
-    <button class="nav-item" data-view="settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg>Settings</button>
+  <nav class="tabs-nav" aria-label="Pages">
+    <button class="nav-item" type="button" data-view="play" aria-current="page">Play</button>
+    <button class="nav-item" type="button" data-view="versions">Versions</button>
+    <button class="nav-item" type="button" data-view="mods">Mods</button>
   </nav>
   <div class="top-right">
-    <button class="glass find" id="find-open" type="button" aria-keyshortcuts="Control+K" title="Find anything: instances, worlds, servers, mods, settings"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span>Find</span><kbd id="find-key">Ctrl K</kbd></button>
-    <button class="update-pill" id="update-pill" type="button" hidden><span class="dot" aria-hidden="true"></span><svg class="i i-sm" aria-hidden="true"><use href="#i-download"/></svg>Update</button>
-    <button class="glass who" id="who" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Accounts"></button>
-    <div class="glass acct-menu" id="acct-menu" role="menu" hidden></div>
     <div class="winctl">
-      <button class="wc glass" id="wc-min" aria-label="Minimise" title="Minimise"><svg class="i" aria-hidden="true"><use href="#i-min"/></svg></button>
-      <button class="wc glass" id="wc-max" aria-label="Maximise" title="Maximise"><svg class="i" aria-hidden="true"><use href="#i-max"/></svg></button>
-      <button class="wc glass wc-close" id="wc-close" aria-label="Close" title="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+      <button class="wc" id="wc-min" type="button" aria-label="Minimise" title="Minimise"><svg class="i" aria-hidden="true"><use href="#i-min"/></svg></button>
+      <button class="wc" id="wc-max" type="button" aria-label="Maximise" title="Maximise"><svg class="i" aria-hidden="true"><use href="#i-max"/></svg></button>
+      <button class="wc wc-close" id="wc-close" type="button" aria-label="Close" title="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
   </div>
 </header>
 
+<!-- Under the close button: you, then settings and search. -->
+<div class="side" id="side" role="group" aria-label="You, settings and search">
+  <button class="who" id="who" type="button" aria-expanded="false" aria-controls="acct-menu" aria-label="Your account"></button>
+  <button class="top-btn" id="to-settings" type="button" aria-label="Settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></button>
+  <button class="top-btn" id="find-open" type="button" aria-keyshortcuts="Control+K" aria-label="Find" title="Find anything (Ctrl K)"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg></button>
+  <div class="drop acct-menu" id="acct-menu" role="group" aria-label="Your accounts" hidden></div>
+</div>
+
+<!-- The first time it opens: hello, your account, then your old setup or your first version (welcome.js). -->
+<section class="welcome" id="welcome" role="dialog" aria-labelledby="wl-title" hidden></section>
+
 <main>
-  <section class="view view-home" id="view-play">
-    <div class="home">
-      <div class="hero" id="hero"></div>
-      <div class="jump-wrap">
-        <section class="jump" id="jump" aria-label="Jump back in" hidden></section>
-        <section class="friends" id="friends" aria-label="Friends" hidden></section>
-      </div>
-      <div class="shelf-head"><h2 class="h3">Instances</h2><span class="count" id="count"></span>
-        <button class="btn-text shelf-import" type="button" id="join-code" title="Add an instance a friend shared with a code">Join with a code</button>
-        <button class="btn-text shelf-import" type="button" id="import-pack" title="Open a .mrpack a friend shared">Import .mrpack</button>
-        <button class="btn-text shelf-import" type="button" id="import-other" title="Copy instances from the Modrinth App, Prism Launcher, CurseForge or the Minecraft Launcher">From other launchers</button>
-        <input type="file" id="import-file" accept=".mrpack,.zip" hidden></div>
-      <div class="shelf" id="instances"></div>
+  <section class="page page-play" id="view-play" aria-label="Play">
+    <div class="hero" id="hero">
+      <button class="slot" id="friends" type="button" aria-haspopup="dialog" hidden></button>
+      <button class="slot" id="stardust" type="button" aria-haspopup="dialog" hidden><img src="img/stardust-small.svg" width="25" height="25" alt=""><span id="stardust-balance"></span><span class="slot-tag" id="stardust-wait" hidden></span></button>
     </div>
+    <section class="jump" id="jump" aria-label="Jump back in" hidden></section>
   </section>
 
-  <section class="view view-new" id="view-new" hidden>
-    <div class="nv">
-      <div class="nv-main">
-        <button class="nv-back" type="button" id="new-back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg>Back to instances</button>
-        <h2 class="nv-title">New instance</h2>
-        <p class="nv-sub">Pick a Minecraft update and how you want to play it. Nothing downloads until you press Play.</p>
-        <div class="nv-tools">
-          <div class="seg" id="new-filter" role="group" aria-label="Version types">
+  <section class="page" id="view-versions" aria-labelledby="versions-h">
+    <div class="page-in">
+      <header class="page-head">
+        <h2 id="versions-h">Versions</h2>
+        <div class="page-acts">
+          <button class="btn btn-line" type="button" id="bring-in" aria-haspopup="menu" aria-expanded="false">Bring one in<svg class="i i-sm" aria-hidden="true"><use href="#i-down"/></svg></button>
+          <div class="drop bring-menu" id="bring-menu" role="menu" hidden>
+            <button class="menu-item" type="button" role="menuitem" id="join-code"><strong>Type a friend's code</strong><small>Get the same version and mods they play</small></button>
+            <button class="menu-item" type="button" role="menuitem" id="import-pack"><strong>Open a modpack file</strong><small>A .mrpack or .zip you downloaded</small></button>
+            <button class="menu-item" type="button" role="menuitem" id="import-other"><strong>Copy from another launcher</strong><small>Modrinth App, Prism, CurseForge or Minecraft's own</small></button>
+          </div>
+          <input type="file" id="import-file" accept=".mrpack,.zip" hidden>
+        </div>
+      </header>
+      <div class="kinds" id="v-tabs" role="group" aria-label="Which versions">
+        <button type="button" data-t="yours" aria-pressed="true">Yours</button>
+        <button type="button" data-t="all" aria-pressed="false">All of Minecraft</button>
+      </div>
+      <div class="tiles" id="instances"></div>
+      <div class="all" id="all-versions" hidden>
+        <div class="all-tools">
+          <div class="seg" id="new-filter" role="group" aria-label="Kind of version">
             <button type="button" data-f="release" aria-pressed="true">Releases</button>
             <button type="button" data-f="snapshot" aria-pressed="false">Snapshots</button>
             <button type="button" data-f="old" aria-pressed="false">Betas &amp; alphas</button>
           </div>
-          <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="new-search" type="search" placeholder="Find a version or update" aria-label="Find a version or update" autocomplete="off" spellcheck="false"></label>
+          <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="new-search" type="search" placeholder="1.8.9, Nether Update" aria-label="Find a version or update" autocomplete="off" spellcheck="false"></label>
         </div>
-        <div class="nv-grid" id="new-versions" role="listbox" aria-label="Minecraft versions" tabindex="0"></div>
+        <div class="all-list" id="new-versions"></div>
       </div>
-      <aside class="nv-panel glass" aria-label="The version you picked">
-        <div class="nv-art" id="nv-art"></div>
-        <div class="nv-body">
-          <div class="nv-head">
-            <p class="eyebrow" id="nv-kicker"></p>
-            <h3 class="nv-name" id="nv-name"></h3>
-            <div class="nv-chips" id="nv-chips"></div>
-          </div>
-          <p class="nv-desc" id="nv-desc"></p>
-          <label class="nv-row" id="new-version-field"><span>Version</span><select id="new-version" aria-label="Exact version"></select></label>
-          <div class="nv-field">
-            <span>Mod loader</span>
-            <div class="nv-loaders" id="new-loader" role="group" aria-label="Mod loader">
-              <button type="button" data-l="vanilla" aria-pressed="true"><img src="img/vanilla-sm.jpg" alt=""><span>Vanilla</span></button>
-              <button type="button" data-l="fabric" aria-pressed="false"><img src="img/fabric-sm.jpg" alt=""><span>Fabric</span></button>
-              <button type="button" data-l="quilt" aria-pressed="false"><img src="img/quilt-sm.jpg" alt=""><span>Quilt</span></button>
-              <button type="button" data-l="forge" aria-pressed="false"><img src="img/forge-sm.jpg" alt=""><span>Forge</span></button>
-              <button type="button" data-l="neoforge" aria-pressed="false"><img src="img/neoforge-sm.jpg" alt=""><span>NeoForge</span></button>
+    </div>
+  </section>
+
+  <section class="page" id="view-mods" aria-labelledby="mods-h">
+    <div class="page-in page-mods">
+      <header class="page-head">
+        <h2 id="mods-h">Mods</h2>
+        <label class="mods-for"><span>for</span><select id="mods-instance" aria-label="Which version"></select></label>
+        <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="mods-q" type="search" placeholder="Search" aria-label="Search yours and the whole library" autocomplete="off" spellcheck="false"></label>
+      </header>
+      <div class="kinds" id="mods-kind" role="group" aria-label="Kind">
+        <button type="button" data-k="mod" aria-pressed="true">Mods</button>
+        <button type="button" data-k="resourcepack" aria-pressed="false">Resource packs</button>
+        <button type="button" data-k="shader" aria-pressed="false">Shaders</button>
+        <button type="button" data-k="modpack" aria-pressed="false">Modpacks</button>
+      </div>
+      <div class="mods-panes" id="mods-panes">
+        <section class="pane yours" id="pane-yours" aria-labelledby="yours-h">
+          <header class="pane-head">
+            <h3 id="yours-h">Yours <span class="count" id="installed-count"></span></h3>
+            <select id="inst-filter" aria-label="Show"><option value="all">All</option><option value="on">On</option><option value="off">Off</option><option value="updates">With updates</option></select>
+            <button class="tool" id="mods-folder" type="button" title="Open the folder" aria-label="Open the folder"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg></button>
+          </header>
+          <div class="pane-note" id="inst-bar"><span id="inst-status" role="status"></span><button class="btn btn-sm btn-line" type="button" id="inst-check"></button></div>
+          <div class="pane-list" id="mods-yours"></div>
+        </section>
+        <section class="pane library" aria-labelledby="library-h">
+          <header class="pane-head">
+            <h3 id="library-h">Add more</h3>
+            <div class="seg" id="mods-source" role="group" aria-label="Source">
+              <button type="button" data-s="modrinth" aria-pressed="true">Modrinth</button>
+              <button type="button" data-s="curseforge" aria-pressed="false">CurseForge</button>
             </div>
-            <p class="nv-note" id="nv-loader-about"></p>
+            <select id="mods-cats" aria-label="Category"></select>
+            <select id="mods-sort" aria-label="Sort">
+              <option value="">Best match</option>
+              <option value="downloads">Most downloaded</option>
+              <option value="follows">Most followed</option>
+              <option value="updated">Recently updated</option>
+              <option value="newest">Newest</option>
+            </select>
+          </header>
+          <div class="pane-list">
+            <div class="results" id="mods-results"></div>
+            <div class="more"><button class="btn btn-line" type="button" id="mods-more" hidden>Load more</button></div>
           </div>
-          <label class="nv-row" id="new-lv-field" hidden><span>Loader version</span><select id="new-lv"></select></label>
-          <label class="nv-field"><span>Name</span><input id="new-name" maxlength="48" placeholder="Named after the version if left empty" autocomplete="off" spellcheck="false"></label>
-        </div>
-        <div class="nv-foot">
-          <p class="form-error" id="new-error" role="alert"></p>
-          <div class="nv-actions">
-            <button class="btn btn-gold" type="button" id="new-play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Create and play</button>
-            <button class="btn btn-line" type="button" id="new-create">Create</button>
-          </div>
-        </div>
-      </aside>
+        </section>
+      </div>
     </div>
   </section>
 
-  <section class="view" id="view-mods" hidden>
-    <header class="view-head">
-      <p class="eyebrow" id="mods-sources">Modrinth · CurseForge</p>
-      <h2 class="h2">Mods</h2>
-      <label class="inline glass"><span>Instance</span><select id="mods-instance"></select></label>
-    </header>
-    <div class="toolbar">
-      <div class="tabs" role="tablist" aria-label="Mods">
-        <button role="tab" data-tab="browse" aria-selected="true">Browse</button>
-        <button role="tab" data-tab="installed" aria-selected="false">Installed <span class="count" id="installed-count"></span></button>
-      </div>
-      <div class="seg glass" id="mods-kind" role="group" aria-label="Kind">
-        <button data-k="mod" aria-pressed="true">Mods</button>
-        <button data-k="resourcepack" aria-pressed="false">Resource packs</button>
-        <button data-k="shader" aria-pressed="false">Shaders</button>
-        <button data-k="modpack" aria-pressed="false">Modpacks</button>
-      </div>
-      <div class="seg glass" id="mods-source" role="group" aria-label="Source">
-        <button data-s="modrinth" aria-pressed="true">Modrinth</button>
-        <button data-s="curseforge" aria-pressed="false">CurseForge</button>
-      </div>
+  <section class="room view-wardrobe" id="view-wardrobe" aria-labelledby="wd-h" hidden>
+    <div class="you-hands" aria-hidden="true"></div>
+    <div class="wd-you" id="wd-you"></div>
+    <div class="closet">
+      <header class="closet-head">
+        <button class="back" type="button" data-back><svg class="i" aria-hidden="true"><use href="#i-back"/></svg>Play</button>
+        <h2 class="room-title" id="wd-h">Wardrobe</h2>
+        <button class="btn btn-line" type="button" id="wd-store">Open the store</button>
+      </header>
+      <nav class="kinds" id="wd-tabs" aria-label="Wardrobe"></nav>
+      <div class="closet-pane" id="wd-pane"></div>
     </div>
-    <div class="toolbar">
-      <label class="search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="mods-q" type="search" placeholder="Search Modrinth" aria-label="Search" autocomplete="off" spellcheck="false"></label>
-      <button class="btn btn-line" id="mods-folder"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
-    </div>
-    <div class="toolbar browse-bar" id="browse-bar">
-      <div class="chips" id="mods-cats" role="group" aria-label="Category"></div>
-      <label class="inline glass sort"><span>Sort</span><select id="mods-sort" aria-label="Sort">
-        <option value="">Best match</option>
-        <option value="downloads">Most downloaded</option>
-        <option value="follows">Most followed</option>
-        <option value="updated">Recently updated</option>
-        <option value="newest">Newest</option>
-      </select></label>
-    </div>
-    <div class="toolbar inst-bar" id="inst-bar" hidden>
-      <div class="seg glass" id="inst-filter" role="group" aria-label="Show">
-        <button data-f="all" aria-pressed="true">All<span class="n" id="n-all"></span></button>
-        <button data-f="on" aria-pressed="false">On<span class="n" id="n-on"></span></button>
-        <button data-f="off" aria-pressed="false">Off<span class="n" id="n-off"></span></button>
-        <button data-f="updates" aria-pressed="false">Updates<span class="n" id="n-updates"></span></button>
-      </div>
-      <span class="inst-status" id="inst-status" role="status"></span>
-      <button class="btn btn-line" id="inst-check"></button>
-    </div>
-    <div class="results" id="mods-results"></div>
-    <div class="more"><button class="btn btn-line" id="mods-more" hidden>Load more</button></div>
-  </section>
-
-  <section class="view" id="view-skins" hidden>
-    <header class="view-head">
-      <p class="eyebrow">Minecraft</p>
-      <h2 class="h2">Skins</h2>
-      <p class="intro-text">Your skin and cape, straight on your Minecraft account: what you choose here is what everyone sees in game.</p>
-    </header>
-    <div class="skin-page glass" id="skin-body"></div>
     <input type="file" id="skin-file" accept="image/png" hidden>
     <input type="file" id="skin-pack-file" accept=".zip" hidden>
   </section>
 
-  <section class="view" id="view-cosmetics" hidden>
-    <header class="view-head">
-      <p class="eyebrow">Anti Horizon</p>
-      <h2 class="h2">Cosmetics</h2>
-      <p class="intro-text">Live capes, wings and hats for the Anti-Horizon client: everyone who plays with it sees yours, on any server.</p>
-    </header>
-    <div class="skin-page glass cos-page" id="cos-body"></div>
+  <section class="room" id="view-shots" aria-labelledby="shots-h" hidden>
+    <div class="room-in">
+      <header class="room-head">
+        <button class="back" type="button" data-back><svg class="i" aria-hidden="true"><use href="#i-back"/></svg>Back</button>
+        <h2 class="room-title" id="shots-h">Screenshots <span class="count" id="shots-count"></span></h2>
+      </header>
+      <div class="shots" id="shots"></div>
+    </div>
   </section>
 
-  <section class="view" id="view-shots" hidden>
-    <header class="view-head">
-      <p class="eyebrow">Every instance</p>
-      <h2 class="h2">Screenshots</h2>
-      <span class="count" id="shots-count"></span>
-    </header>
-    <div class="shots" id="shots"></div>
-  </section>
-
-  <section class="view" id="view-settings" hidden>
-    <header class="view-head">
-      <p class="eyebrow">Launcher</p>
-      <h2 class="h2">Settings</h2>
+  <section class="room" id="view-settings" aria-labelledby="settings-h" hidden>
+    <div class="room-in room-narrow">
+    <header class="room-head">
+      <button class="back" type="button" data-back><svg class="i" aria-hidden="true"><use href="#i-back"/></svg>Back</button>
+      <h2 class="room-title" id="settings-h">Settings</h2>
       <span class="saved" id="saved" aria-live="polite"></span>
     </header>
     <div class="settings">
       <section class="group">
-        <h3>Background</h3>
-        <div class="setting">
-          <div><span class="label">Live clips and black holes from the game</span><p id="bg-note"></p></div>
-          <div class="seg glass seg-wide" id="bg-mode" role="group" aria-label="Background">
-            <button type="button" data-m="pages" aria-pressed="true">Per page</button>
-            <button type="button" data-m="one" aria-pressed="false">One for all</button>
-            <button type="button" data-m="shuffle" aria-pressed="false">Shuffle</button>
-          </div>
-        </div>
-        <div class="bg-grid" id="bg-grid" role="group" aria-label="Pick a background"></div>
-      </section>
-      <section class="group">
         <h3>Performance</h3>
         <div class="setting">
-          <div><label for="s-mem">Memory for Minecraft</label><p>How much RAM the game may use. 4 to 6 GB suits most modpacks; more than it needs only slows garbage collection.<span id="s-mem-ram"></span> Each instance can have its own amount, with a suggestion for its mods, under its Options tab.</p></div>
+          <div><label for="s-mem">Memory for Minecraft</label><p>How much RAM the game may use. 4 to 6 GB suits most modpacks; more than it needs only slows garbage collection.<span id="s-mem-ram"></span> Each version can have its own amount, with a suggestion for its mods, under its Options tab.</p></div>
           <div class="range"><input type="range" id="s-mem" min="1024" max="16384" step="512"><output id="s-mem-out" for="s-mem"></output></div>
         </div>
         <div class="setting">
@@ -276,7 +229,7 @@
           <label class="switch"><input type="checkbox" id="s-min"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-tray">Wait in the taskbar corner while playing</label><p>While a game runs, the launcher leaves the taskbar for a small icon in its corner and gives back most of the memory it uses. Click the icon to bring it back or to close a game. It comes back by itself when you quit.</p></div>
+          <div><label for="s-tray">Wait in the taskbar corner while playing</label><p>While a game runs, the launcher leaves the taskbar for a small icon in its corner and gives back most of the memory it uses. Click the icon to bring it back or to close a game (on Windows it may sit under the ^ arrow). It comes back by itself when you quit.</p></div>
           <label class="switch"><input type="checkbox" id="s-tray"><span></span></label>
         </div>
         <div class="setting">
@@ -292,15 +245,15 @@
           <label class="switch"><input type="checkbox" id="s-jei"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-client">Anti Horizon client in every instance</label><p>Adds the client (Right Shift menu, HUD and the aurora title screen) to every Fabric instance on 1.21.11 or 26.1 to 26.3 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your instances as they are.</p></div>
+          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD and the aurora title screen) to every Fabric version you have on 1.21.11 or 26.1 to 26.3 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
           <label class="switch"><input type="checkbox" id="s-client"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-prefetch">Get new instances ready in the background</label><p>Downloads a new instance's game files as soon as you make it, so the first Play starts sooner. Press Play while it's downloading and the game starts once the files are in.</p></div>
+          <div><label for="s-prefetch">Get new versions ready in the background</label><p>Downloads a new version's game files as soon as you make it, so the first Play starts sooner. Press Play while it's downloading and the game starts once the files are in.</p></div>
           <label class="switch"><input type="checkbox" id="s-prefetch"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-discord">Show what I'm playing on Discord</label><p>Your Discord status shows the instance and version while a game is open, through the Discord app on this PC.</p></div>
+          <div><label for="s-discord">Show what I'm playing on Discord</label><p>Your Discord status shows the version while a game is open, through the Discord app on this PC.</p></div>
           <label class="switch"><input type="checkbox" id="s-discord"><span></span></label>
         </div>
         <div class="setting">
@@ -312,11 +265,15 @@
           <label class="switch"><input type="checkbox" id="s-console"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-intro">Startup animation</label><p>The black hole forming as the launcher opens. A click or any key skips it.</p></div>
+          <div><label for="s-intro">Startup animation</label><p>The falling star and the name when the launcher starts. A click or any key skips it.</p></div>
           <label class="switch"><input type="checkbox" id="s-intro"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-update">Updates</label><p id="s-update-text" role="status">New versions download in the background. When one is ready, an Update button appears at the top right.</p></div>
+          <div><label for="s-still">Moving background</label><p>The shooting stars, and your character looking around in the Wardrobe. They always stop while a game runs or the launcher is minimised.</p></div>
+          <label class="switch"><input type="checkbox" id="s-still"><span></span></label>
+        </div>
+        <div class="setting">
+          <div><label for="s-update">Updates</label><p id="s-update-text" role="status"></p></div>
           <button class="btn btn-line" type="button" id="s-update">Check now</button>
         </div>
       </section>
@@ -334,20 +291,28 @@
       <section class="group">
         <h3>Storage</h3>
         <div class="setting">
-          <div><span class="label">Launcher folder</span><p>Instances, game files and Java live here, apart from your normal .minecraft folder.</p></div>
+          <div><span class="label">Launcher folder</span><p>Versions, game files and Java live here, apart from your normal .minecraft folder.</p></div>
           <button class="btn btn-line" id="s-open"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
+        </div>
+        <div class="setting">
+          <div><label for="s-keep">Keep a copy of your setup</label><p>Your versions and which mods they have, your settings and your Wardrobe presets, in a folder of its own. If you reinstall, the launcher offers to bring them back. Worlds and sign-ins aren't in it. Switching this off deletes the copy.</p></div>
+          <label class="switch"><input type="checkbox" id="s-keep"><span></span></label>
+        </div>
+        <div class="setting">
+          <div><span class="label">Saved setup</span><p id="s-keep-text"></p></div>
+          <div class="row">
+            <button class="btn btn-line" type="button" id="s-keep-back" hidden>Bring back your old setup</button>
+            <button class="btn btn-line" type="button" id="s-keep-open"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
+          </div>
         </div>
         <div class="storage" id="storage" aria-live="polite"></div>
       </section>
     </div>
+    </div>
   </section>
 </main>
 
-<footer class="status" id="status">
-  <span class="track" aria-hidden="true"><i id="bar"></i></span>
-  <span id="status-text">Ready</span>
-  <span class="status-right" id="status-right"></span>
-</footer>
+<div class="status" id="status" hidden><span id="status-text" role="status"></span><span class="track" aria-hidden="true"><i id="bar"></i></span></div>
 
 <div id="toasts" popover="manual"></div>
 
@@ -401,7 +366,7 @@
 <dialog id="dlg-inst" class="inst-dialog" aria-labelledby="inst-title">
   <div class="inst-sheet">
     <header class="inst-head" id="inst-head"></header>
-    <nav class="glass itabs" id="inst-tabs" aria-label="Instance">
+    <nav class="glass itabs" id="inst-tabs" aria-label="This version">
       <button type="button" data-t="content"><svg class="i" aria-hidden="true"><use href="#i-cube"/></svg>Content</button>
       <button type="button" data-t="files"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
       <button type="button" data-t="worlds"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg>Worlds</button>
@@ -415,7 +380,7 @@
 <dialog id="dlg-code" aria-labelledby="code-title">
   <div class="sheet">
     <header class="sheet-head"><h2 id="code-title">Join with a code</h2><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
-    <p class="lede">A friend made a code on their instance's Share tab. Type it here to get the same game version, loader and mods.</p>
+    <p class="lede">A friend made a code on their version's Share tab. Type it here to get the same game version, loader and mods.</p>
     <form class="code-form" id="code-form" autocomplete="off">
       <input id="code-input" maxlength="7" placeholder="ABC123" spellcheck="false" aria-label="Share code" autofocus>
       <button class="btn btn-line" type="submit" id="code-look">Look up</button>
@@ -432,16 +397,52 @@
   </div>
 </dialog>
 
-<dialog id="dlg-friends" aria-labelledby="fr-title">
+<dialog id="dlg-make" class="make" aria-labelledby="mk-title">
+  <div class="mk">
+    <div class="mk-side">
+      <div class="mk-cover" id="mk-cover"></div>
+      <div class="mk-fields">
+        <div><h2 id="mk-title"></h2><p class="mk-about" id="mk-about"></p></div>
+        <label class="mk-field"><span>Name</span><input id="new-name" maxlength="48" autocomplete="off" spellcheck="false" aria-describedby="mk-name-note"><small id="mk-name-note"></small></label>
+        <label class="mk-field" id="new-version-field"><span>Version</span><select id="new-version"></select></label>
+      </div>
+    </div>
+    <div class="mk-main">
+      <div class="mk-head"><h3 id="mk-type-h">Type</h3><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div class="mk-types" id="new-loader" role="group" aria-labelledby="mk-type-h">
+        <button type="button" data-l="vanilla">Vanilla</button>
+        <button type="button" data-l="fabric">Fabric</button>
+        <button type="button" data-l="forge">Forge</button>
+        <button type="button" data-l="neoforge">NeoForge</button>
+        <button type="button" data-l="quilt">Quilt</button>
+      </div>
+      <div class="mk-type"><p id="mk-type-about"></p><select id="new-lv" aria-label="Loader version"></select></div>
+      <div class="mk-head mk-mods-head"><h3>Mods <span class="count" id="mk-count" role="status"></span></h3>
+        <label class="search" id="mk-find"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="mk-q" type="search" placeholder="Search mods" aria-label="Search mods" autocomplete="off" spellcheck="false"></label></div>
+      <div class="mk-mods" id="mk-mods"></div>
+    </div>
+    <footer class="mk-foot">
+      <p class="form-error" id="new-error" role="alert"></p>
+      <button class="btn" type="button" id="new-create">Create</button>
+      <button class="btn btn-gold" type="button" id="new-play"><svg class="i" aria-hidden="true"><use href="#i-play"/></svg>Create and play</button>
+    </footer>
+  </div>
+</dialog>
+<input type="file" id="picture-file" accept="image/*" hidden>
+
+<dialog id="dlg-friends" class="fr-drawer" aria-labelledby="fr-title">
   <div class="sheet">
     <header class="sheet-head"><h2 id="fr-title">Friends</h2><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
-    <form class="fr-add" id="fr-add">
-      <input id="fr-name" maxlength="16" placeholder="Their Minecraft name" aria-label="Their Minecraft name" autocomplete="off" spellcheck="false">
-      <button class="btn btn-gold" type="submit"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg>Add</button>
-    </form>
-    <p class="fr-hint">They need to have played with Anti Horizon once. Once you've both added each other, you see when the other is playing and on which server.</p>
     <p class="form-error" id="fr-error" role="alert"></p>
     <div class="fr-lists" id="fr-lists"></div>
+    <div class="fr-foot">
+      <label for="fr-name">Add someone</label>
+      <form class="fr-add" id="fr-add">
+        <input id="fr-name" maxlength="16" placeholder="Their Minecraft name" autocomplete="off" spellcheck="false">
+        <button class="btn" type="submit">Add</button>
+      </form>
+      <p class="fr-hint">They need to have played with Anti Horizon once. When you've both added each other, you see when they play and on which server.</p>
+    </div>
   </div>
 </dialog>
 
@@ -469,9 +470,18 @@
   </div>
 </dialog>
 
+<dialog id="dlg-stardust" class="sd-drawer" aria-labelledby="stardust-title">
+  <header class="sd-head">
+    <img src="img/stardust.svg" width="80" height="80" alt="">
+    <div><h2 id="stardust-title">Stardust</h2><p class="sd-balance"><span id="sd-balance"></span><span class="sd-added" id="sd-added" role="status"></span></p></div>
+    <button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
+  </header>
+  <div id="sd-body"></div>
+</dialog>
+
 <dialog id="dlg-find" class="find-dialog" aria-label="Find">
   <div class="find-box">
-    <label class="find-field"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="find-q" type="search" placeholder="Instances, worlds, servers, mods, friends, settings" autocomplete="off" spellcheck="false" aria-label="Find" aria-controls="find-list" aria-autocomplete="list"></label>
+    <label class="find-field"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="find-q" type="search" placeholder="Versions, worlds, servers, mods, friends, settings" autocomplete="off" spellcheck="false" aria-label="Find" aria-controls="find-list" aria-autocomplete="list"></label>
     <div class="find-list" id="find-list" role="listbox" aria-label="Results"></div>
     <p class="find-hint"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close</p>
   </div>

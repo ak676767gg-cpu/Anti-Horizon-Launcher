@@ -296,7 +296,7 @@ pub fn preflight(instance: String) -> Result<Report, String> {
         let label = crate::mods::loader_label(j.kinds[0]);
         let mine = crate::mods::loader_label(&inst.loader);
         let mut p = problem("warn", format!("{} is a {label} mod", j.name), format!(
-            "This is a {mine} instance, which can't load {label} mods, so it does nothing here. Look for its {mine} version on the Mods page."));
+            "This is a {mine} version, which can't load {label} mods, so it does nothing here. Look for its {mine} version on the Mods page."));
         p.off = vec![mref(j)];
         problems.push(p);
     }
@@ -357,7 +357,7 @@ pub fn preflight(instance: String) -> Result<Report, String> {
             }
             let needs = j.minecraft.join(" or ");
             let mut p = problem("stop", format!("{} is for another Minecraft version", j.name), format!(
-                "This copy needs Minecraft {needs}, and this instance is {}. Pick a version made for {}, or switch it off.", inst.version, inst.version));
+                "This copy needs Minecraft {needs}, and this is {}. Pick a version made for {}, or switch it off.", inst.version, inst.version));
             p.off = vec![mref(j)];
             p.pick = Some(mref(j));
             problems.push(p);

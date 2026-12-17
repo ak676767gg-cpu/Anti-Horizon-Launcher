@@ -1,5 +1,4 @@
-// Live backgrounds: 20-second loops of Minecraft recordings, played behind the window (and on live capes in the
-// Cosmetics preview). They're too big to ship inside the launcher, so each comes from anti-horizon.com the first time
+// The moving pictures of live capes, for the Cosmetics preview. They're too big to ship inside the launcher, so each comes from anti-horizon.com the first time
 // it's needed, is checked against the size and SHA-256 listed in dist/clips.json (built into the launcher), and is kept
 // in the launcher's cache folder after that.
 use crate::net::client;

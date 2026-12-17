@@ -55,8 +55,22 @@ pub fn open(path: &Path) {
 }
 
 /// Opens a web link in the default browser.
+#[cfg(not(windows))]
 pub fn open_link(url: &str) -> std::io::Result<()> {
     opener().arg(url).spawn().map(|_| ())
+}
+
+/// Opens a web link in the default browser. Explorer can misread a link with "=" in it (the store's sign-in link has
+/// two), so Windows itself is asked.
+#[cfg(windows)]
+pub fn open_link(url: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (verb, url) = (wide("open"), wide(url));
+    // SAFETY: both strings end in a zero and outlive the call; the other pointers may be null.
+    let got = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    // Anything above 32 means it worked.
+    if got as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// Shows a file selected in its folder.

@@ -111,7 +111,7 @@ async fn fetch(code: &str) -> Result<Value, String> {
         .map_err(|err| format!("Couldn't reach the Anti Horizon service ({err})"))?;
     match res.status().as_u16() {
         200 => res.json().await.map_err(e),
-        404 => Err("No instance has that code. Codes work for 7 days.".into()),
+        404 => Err("Nothing has that code. Codes work for 7 days.".into()),
         code => Err(format!("The Anti Horizon service said no (HTTP {code}).")),
     }
 }
@@ -134,7 +134,7 @@ pub async fn share_lookup(code: String) -> Result<Value, String> {
 #[tauri::command]
 pub async fn share_import(app: AppHandle, code: String) -> Result<crate::mods::PackResult, String> {
     let v = fetch(&code).await?;
-    let m = v.get("manifest").cloned().ok_or_else(|| "That code's instance is empty.".to_string())?;
+    let m = v.get("manifest").cloned().ok_or_else(|| "That code has nothing in it.".to_string())?;
     let dir = crate::store::root().join("cache").join("modpacks");
     std::fs::create_dir_all(&dir).map_err(e)?;
     let path = dir.join(format!("share-{}.mrpack", crate::mc::now()));

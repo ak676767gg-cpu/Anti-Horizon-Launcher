@@ -1,7 +1,7 @@
 // Microsoft sign-in for Minecraft: a device code (sign in from any browser), then Xbox Live, XSTS and Minecraft's
 // own services. On Windows the tokens are stored encrypted with DPAPI, so only this Windows user can read them; on
 // macOS and Linux the account file can only be opened by this user (like the file Minecraft's own launcher keeps).
-use crate::net::client;
+use crate::net::{client, is_no_way, no_way, why};
 use crate::store::{e, root, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -145,6 +145,12 @@ pub fn list_accounts() -> Vec<AccountView> {
     views(&load())
 }
 
+/// The name of the account in use, or "".
+pub(crate) fn selected_name() -> String {
+    let book = load();
+    book.accounts.iter().find(|a| a.uuid == book.selected).map(|a| a.name.clone()).unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn select_account(uuid: String) -> Result<Vec<AccountView>, String> {
     let mut book = load();
@@ -255,8 +261,11 @@ async fn xbox(url: &str, body: Value) -> Result<Value, String> {
         .json(&body)
         .send()
         .await
-        .map_err(|err| format!("Couldn't reach Xbox Live ({err})"))?;
+        .map_err(|err| why(err, "Xbox Live"))?;
     let status = resp.status();
+    if status.is_server_error() {
+        return Err(no_way("Xbox Live"));
+    }
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if status.is_success() {
         return Ok(v);
@@ -323,7 +332,10 @@ async fn minecraft(ms_access: &str, refresh: String) -> Result<Account, String> 
         .json(&json!({ "identityToken": format!("XBL3.0 x={uhs};{}", text(&xsts, "Token")) }))
         .send()
         .await
-        .map_err(|err| format!("Couldn't reach Minecraft's servers ({err})"))?;
+        .map_err(|err| why(err, "Minecraft's servers"))?;
+    if resp.status().is_server_error() {
+        return Err(no_way("Minecraft's servers"));
+    }
     if resp.status().as_u16() == 403 {
         return Err(NOT_APPROVED.into());
     }
@@ -339,7 +351,10 @@ async fn minecraft(ms_access: &str, refresh: String) -> Result<Account, String> 
         .bearer_auth(&token)
         .send()
         .await
-        .map_err(|err| format!("Couldn't reach Minecraft's servers ({err})"))?;
+        .map_err(|err| why(err, "Minecraft's servers"))?;
+    if resp.status().is_server_error() {
+        return Err(no_way("Minecraft's servers"));
+    }
     if resp.status().as_u16() == 404 {
         return Err("This Microsoft account doesn't own Minecraft: Java Edition.".into());
     }
@@ -372,15 +387,11 @@ pub async fn account_for_launch() -> Result<Account, String> {
     let cid = client_id()?;
     let refresh = book.accounts[idx].refresh_token.clone();
     let form = [("grant_type", "refresh_token"), ("client_id", cid.as_str()), ("refresh_token", refresh.as_str()), ("scope", SCOPE)];
-    let v: Value = client()
-        .post(TOKEN)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|err| format!("Couldn't reach Microsoft ({err})"))?
-        .json()
-        .await
-        .map_err(e)?;
+    let resp = client().post(TOKEN).form(&form).send().await.map_err(|err| why(err, "Microsoft"))?;
+    if resp.status().is_server_error() {
+        return Err(no_way("Microsoft"));
+    }
+    let v: Value = resp.json().await.map_err(e)?;
     let Some(access) = v.get("access_token").and_then(Value::as_str) else {
         return Err("Your Microsoft sign-in has expired. Sign out of the account (top right) and add it again.".into());
     };
@@ -393,4 +404,49 @@ pub async fn account_for_launch() -> Result<Account, String> {
 
 fn opt_refresh(v: &Value) -> Option<String> {
     v.get("refresh_token").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)
+}
+
+/// The account to play with, and whether it's without internet. An account is only ever kept after Minecraft's servers
+/// said it owns the game, so when nobody can be asked again (no connection, or their servers are down) it can still play
+/// its own worlds. Microsoft or Minecraft saying no is never skipped.
+pub async fn account_to_play() -> Result<(Account, bool), String> {
+    let answer = account_for_launch().await;
+    let kept = {
+        let book = load();
+        book.accounts.iter().find(|a| a.uuid == book.selected).or(book.accounts.first()).cloned()
+    };
+    to_play(answer, kept)
+}
+
+fn to_play(answer: Result<Account, String>, kept: Option<Account>) -> Result<(Account, bool), String> {
+    match answer {
+        Ok(a) => Ok((a, false)),
+        Err(err) if is_no_way(&err) => match kept {
+            Some(a) if !a.uuid.is_empty() && !a.name.is_empty() && !a.mc_token.is_empty() => Ok((a, true)),
+            _ => Err(err),
+        },
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plays_offline_only_after_owning_it() {
+        let owner = Account { uuid: "u".into(), name: "Player".into(), mc_token: "old".into(), ..Default::default() };
+        let away = || Err::<Account, String>(no_way("Microsoft"));
+        // Online: as always.
+        assert!(!to_play(Ok(owner.clone()), Some(owner.clone())).unwrap().1);
+        // Nobody to ask: the account that was checked before plays.
+        let (a, offline) = to_play(away(), Some(owner.clone())).unwrap();
+        assert!(offline && a.name == "Player");
+        // Never signed in, or never got as far as owning the game.
+        assert!(to_play(away(), None).is_err());
+        assert!(to_play(away(), Some(Account { mc_token: String::new(), ..owner.clone() })).is_err());
+        // A real no stays a no.
+        assert!(to_play(Err("Your Microsoft sign-in has expired.".into()), Some(owner.clone())).is_err());
+        assert!(to_play(Err("This Microsoft account doesn't own Minecraft: Java Edition.".into()), Some(owner)).is_err());
+    }
 }

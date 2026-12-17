@@ -17,6 +17,7 @@ mod friends;
 mod gpu;
 mod imports;
 mod installed;
+mod keep;
 mod looks;
 mod mc;
 mod media;
@@ -24,6 +25,7 @@ mod mods;
 mod moving;
 mod net;
 mod party;
+mod pictures;
 mod platform;
 mod play;
 mod preflight;
@@ -32,6 +34,7 @@ mod sets;
 mod share;
 mod shots;
 mod skins;
+mod stardust;
 mod storage;
 mod store;
 mod tray;
@@ -62,6 +65,12 @@ fn main() {
             mc::get_loader_versions,
             mc::list_instances,
             mc::create_instance,
+            keep::welcome_state,
+            keep::welcome_done,
+            keep::keep_save,
+            keep::keep_restore,
+            keep::keep_forget,
+            keep::keep_open,
             mc::delete_instance,
             mc::install_instance,
             mc::launch_instance,
@@ -134,6 +143,8 @@ fn main() {
             mods::pack_update,
             mc::memory_advice,
             mc::set_instance_memory,
+            mc::rename_instance,
+            pictures::set_instance_picture,
             storage::storage_usage,
             storage::storage_clean,
             shots::list_screenshots,
@@ -160,6 +171,9 @@ fn main() {
             party::party_leave,
             party::party_ready,
             party::party_start,
+            stardust::stardust_get,
+            stardust::stardust_claim,
+            stardust::store_open,
         ])
         .run(tauri::generate_context!())
         .expect("the launcher could not start");

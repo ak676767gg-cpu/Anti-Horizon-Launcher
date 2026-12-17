@@ -12,6 +12,8 @@ pub struct Cape {
     id: String,
     alias: String,
     active: bool,
+    /// The cape's picture as a data: URL (empty when it couldn't be fetched).
+    picture: String,
 }
 
 #[derive(Serialize)]
@@ -34,6 +36,24 @@ async fn picture(url: &str) -> String {
         },
         Err(_) => String::new(),
     }
+}
+
+/// A cape's picture, fetched once while the launcher is open: the profile is read again often, the capes rarely change.
+async fn cape_picture(url: &str) -> String {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if url.is_empty() {
+        return String::new();
+    }
+    if let Some(have) = SEEN.lock().ok().and_then(|m| m.get(url).cloned()) {
+        return have;
+    }
+    let got = picture(url).await;
+    if !got.is_empty() {
+        if let Ok(mut m) = SEEN.lock() {
+            m.insert(url.to_string(), got.clone());
+        }
+    }
+    got
 }
 
 async fn check(r: reqwest::Response) -> Result<Value, String> {
@@ -64,17 +84,16 @@ async fn read_profile(token: &str) -> Result<Profile, String> {
         ),
         None => ("classic".into(), String::new()),
     };
-    let capes = v
-        .get("capes")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|c| Cape {
+    let none = Vec::new();
+    let capes = futures::future::join_all(v.get("capes").and_then(Value::as_array).unwrap_or(&none).iter().map(|c| async move {
+        Cape {
             id: c.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
             alias: c.get("alias").and_then(Value::as_str).unwrap_or("Cape").to_string(),
             active: c.get("state").and_then(Value::as_str) == Some("ACTIVE"),
-        })
-        .collect();
+            picture: cape_picture(c.get("url").and_then(Value::as_str).unwrap_or_default()).await,
+        }
+    }))
+    .await;
     Ok(Profile { name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), variant, skin, capes })
 }
 

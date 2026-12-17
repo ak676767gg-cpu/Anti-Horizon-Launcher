@@ -951,6 +951,15 @@ Section Uninstall
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}
 
+  ${If} $UpdateMode <> 1
+    ; Your versions stay. This tells the launcher to say welcome back if it's installed again.
+    SetShellVarContext current
+    ${If} ${FileExists} "$APPDATA\AntiHorizonLauncher\*.*"
+      FileOpen $0 "$APPDATA\AntiHorizonLauncher\was-removed" w
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
   !endif

@@ -55,7 +55,9 @@ const Preview3D = (() => {
   function skinBox(b, m, x, y, z, w, h, d, u, v, grow = 0, texW = 64, texH = 64) {
     const x0 = x - grow, y0 = y - grow, z0 = z - grow, x1 = x + w + grow, y1 = y + h + grow, z1 = z + d + grow;
     const uv = (pu, pv) => [pu / texW, pv / texH];
-    const r = (pu, pv, pw, ph) => [uv(pu, pv), uv(pu + pw, pv), uv(pu + pw, pv + ph), uv(pu, pv + ph)];
+    // A hair inside each patch: right on its edge, the neighbour's pixels would show as thin stray lines.
+    const e = 0.12;
+    const r = (pu, pv, pw, ph) => [uv(pu + e, pv + e), uv(pu + pw - e, pv + e), uv(pu + pw - e, pv + ph - e), uv(pu + e, pv + ph - e)];
     let q;
     q = r(u + d, v + d, w, h); b.quad(m, [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], ...q, [0, 0, -1]); // front
     q = r(u + d + w + d, v + d, w, h); b.quad(m, [x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1], ...q, [0, 0, 1]); // back
@@ -170,6 +172,21 @@ const Preview3D = (() => {
     const u = f.x + rx * ca - ry * sa, v = f.y + (rx * sa + ry * ca) / aspect;
     const edge = Math.min(u, 1 - u, v, 1 - v);
     return [u, v, inner * outer * smooth(edge / 0.22)];
+  }
+
+  /** A Minecraft cape: the plain 10 by 16 cloth from its own sheet, swaying like the others. */
+  function minecraftCape(batches, sheet, t) {
+    if (!sheet) return;
+    const lean = 5 + Math.sin(t * 0.05) * 3, lean2 = Math.sin(t * 0.031) * 5;
+    const m = chain(BODY, T(0, 0, 2), RX(deg(6 + lean / 2)), RZ(deg(lean2 / 2)), RY(deg(180 - lean2 / 2)));
+    const r = (u, v, w, h) => [[u / 64, v / 32], [(u + w) / 64, v / 32], [(u + w) / 64, (v + h) / 32], [u / 64, (v + h) / 32]];
+    const sb = batches.get(sheet, 0);
+    sb.quad(m, [-5, 0, -1], [5, 0, -1], [5, 16, -1], [-5, 16, -1], ...r(1, 1, 10, 16), [0, 0, -1]); // outside
+    sb.quad(m, [5, 0, 0], [-5, 0, 0], [-5, 16, 0], [5, 16, 0], ...r(12, 1, 10, 16), [0, 0, 1]); // inside
+    sb.quad(m, [-5, 0, 0], [-5, 0, -1], [-5, 16, -1], [-5, 16, 0], ...r(0, 1, 1, 16), [-1, 0, 0]);
+    sb.quad(m, [5, 0, -1], [5, 0, 0], [5, 16, 0], [5, 16, -1], ...r(11, 1, 1, 16), [1, 0, 0]);
+    sb.quad(m, [-5, 0, 0], [5, 0, 0], [5, 0, -1], [-5, 0, -1], ...r(1, 0, 10, 1), [0, -1, 0]);
+    sb.quad(m, [-5, 16, -1], [5, 16, -1], [5, 16, 0], [-5, 16, 0], ...r(11, 0, 10, 1), [0, 1, 0]);
   }
 
   function cape(batches, sheet, face, f, t, seconds) {
@@ -395,17 +412,25 @@ const Preview3D = (() => {
 
   // ---------------------------------------------------------------- WebGL
 
-  const VS = `attribute vec3 p; attribute vec2 uv; attribute vec3 n; attribute float al; uniform mat4 vp;
+  const VS = `attribute vec3 p; attribute vec2 uv; attribute vec3 n; attribute float al; uniform mat4 vp; uniform vec2 nudge;
     varying vec2 vUv; varying vec3 vN; varying float vA;
-    void main() { vUv = uv; vN = n; vA = al; gl_Position = vp * vec4(p, 1.0); }`;
+    void main() { vUv = uv; vN = n; vA = al; gl_Position = vp * vec4(p, 1.0); gl_Position.xy += nudge * gl_Position.w; }`;
   const FS = `precision mediump float; varying vec2 vUv; varying vec3 vN; varying float vA; uniform sampler2D tex; uniform int mode;
+    uniform float night; uniform vec3 sun; uniform vec3 sky; uniform vec4 halo;
     void main() {
       vec4 c = texture2D(tex, vUv);
+      if (halo.a > 0.0) { if (c.a < 0.5) discard; gl_FragColor = halo; return; }
       if (mode == 2) { gl_FragColor = vec4(c.rgb * c.a * vA, c.a); return; }
       if (c.a < (mode == 0 ? 0.5 : 0.04)) discard;
       // Both faces lit, like the game: flip the normal on the side facing away from it.
       vec3 n = normalize(gl_FrontFacing ? vN : -vN);
       float l = 0.58 + 0.42 * max(dot(n, normalize(vec3(-0.4, 0.8, 0.6))), 0.0) + 0.12 * max(dot(n, normalize(vec3(0.6, 0.2, -0.8))), 0.0);
+      if (night > 0.5) {
+        // Under the stars: a clear light from the front so a skin keeps its colours, and a cooler one from the side.
+        vec3 lit = vec3(0.56, 0.57, 0.61) + vec3(0.44, 0.43, 0.42) * max(dot(n, sky), 0.0) + vec3(0.20, 0.27, 0.42) * max(dot(n, sun), 0.0);
+        gl_FragColor = mode == 0 ? vec4(c.rgb * lit * vA, 1.0) : vec4(c.rgb * lit, c.a * vA);
+        return;
+      }
       // Solid parts use the corner value as a brightness (the cape dims where its disk turns), others as opacity.
       gl_FragColor = mode == 0 ? vec4(c.rgb * min(l, 1.1) * vA, 1.0) : vec4(c.rgb * min(l, 1.1), c.a * vA);
     }`;
@@ -422,6 +447,7 @@ const Preview3D = (() => {
       gl.linkProgram(prog);
       this.buf = gl.createBuffer();
       this.textures = new Map();
+      this.slots = {}; // where the shader keeps each setting
       this.look = {};
       const cat = opts.catalog;
       this.flows = opts.flows || (cat ? Object.fromEntries(cat.cape.filter((c) => c.flow).map((c) => [c.id, c.flow])) : {});
@@ -441,8 +467,12 @@ const Preview3D = (() => {
       this.spin = opts.spin ?? true;
       this.zoom = opts.zoom ?? 1;
       this.target = opts.target ?? 8;
+      // In the launcher's Wardrobe the player stands under the stars and is lit for it (see the shader). `hands: false` leaves
+      // turning to the page.
+      this.night = !!opts.night;
+      this.paused = false;
       this.started = performance.now();
-      if (!opts.still) this.interact();
+      if (!opts.still && opts.hands !== false) this.interact();
     }
 
     texture(url, smooth) {
@@ -544,6 +574,7 @@ const Preview3D = (() => {
       const clip = this.clips[L.cape];
       const playing = clip ? this.video(clip.video) : null;
       if (clip) liveCape(batches, tex("cape", L.cape), playing || tex("cape", `${L.cape}-face`), playing ? clip.crop : [0, 0, 1, 1], t);
+      else if (!L.cape) minecraftCape(batches, L.minecraft ? this.texture(L.minecraft, false) : null, t);
       else cape(batches, tex("cape", L.cape), L.cape ? tex("cape", `${L.cape}-face`) : null, this.flows[L.cape], t, (performance.now() - this.started) / 1000);
       if (this.rigged.has(L.wings)) rigWings(batches, this.rig(L.wings), tex("wings", L.wings, false), BODY, (performance.now() - this.started) / 1000, this.flying);
       else wings(batches, tex("wings", L.wings, false), this.glowing.has(L.wings) ? tex("wings", `${L.wings}-glow`, false) : null, t);
@@ -568,18 +599,53 @@ const Preview3D = (() => {
       };
       // Solid first, then see-through, then glowing (added on top, not hiding what's behind).
       const order = [...groups.values()].sort((a, b) => a.mode - b.mode);
+      const at = (name) => {
+        if (!(name in this.slots)) this.slots[name] = gl.getUniformLocation(this.prog, name);
+        return this.slots[name];
+      };
+      // Every shape goes over in one piece, then each group draws its own part of it, as often as it needs to.
+      let total = 0;
+      for (const g of order) { g.from = total / 9; g.n = g.v.length / 9; total += g.v.length; }
+      const all = new Float32Array(total);
+      for (const g of order) all.set(g.v, g.from * 9);
+      gl.bufferData(gl.ARRAY_BUFFER, all, gl.STREAM_DRAW);
+      attr("p", 3, 0); attr("uv", 2, 12); attr("n", 3, 20); attr("al", 1, 32);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(at("tex"), 0);
+      const drawGroup = (g) => { gl.bindTexture(gl.TEXTURE_2D, g.tex.tex); gl.drawArrays(gl.TRIANGLES, g.from, g.n); };
+      const fixed = (x, y, z) => { // a direction that stays put on screen while the player turns
+        const m = chain(RY(-deg(this.yaw)), RX(-deg(this.pitch))), l = Math.hypot(x, y, z);
+        return [(m[0] * x + m[4] * y + m[8] * z) / l, (m[1] * x + m[5] * y + m[9] * z) / l, (m[2] * x + m[6] * y + m[10] * z) / l];
+      };
+      gl.uniform1f(at("night"), this.night ? 1 : 0);
+      gl.uniform4f(at("halo"), 0, 0, 0, 0);
+      gl.uniform2f(at("nudge"), 0, 0);
+      if (this.night) {
+        gl.uniform3fv(at("sun"), fixed(-0.85, 0.45, 0.28));
+        gl.uniform3fv(at("sky"), fixed(0.35, 0.5, 0.8));
+        // A thin rim of starlight round the edges, so dark skins stand out from the dark: the same shapes in one colour, nudged every way on screen and drawn
+        // behind the player, so it hugs sleeves, hair and wings however they stand.
+        gl.disable(gl.BLEND);
+        gl.depthMask(false);
+        const px = h / 775;
+        for (const [far, alpha] of [[2.8, 0.12], [1.2, 0.6]]) {
+          for (let i = 0; i < 8; i++) {
+            const a = deg(i * 45), up = 0.62 + 0.38 * Math.sin(a); // brightest along the top
+            gl.uniform4f(at("halo"), 0.76, 0.84, 1, alpha * up);
+            gl.uniform2f(at("nudge"), (Math.cos(a) * far * px * 2) / w, (Math.sin(a) * far * px * 2) / h);
+            for (const g of order) if (g.n && g.mode !== 2) drawGroup(g);
+          }
+        }
+        gl.uniform4f(at("halo"), 0, 0, 0, 0);
+        gl.uniform2f(at("nudge"), 0, 0);
+      }
       for (const g of order) {
-        if (!g.v.length) continue;
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(g.v), gl.STREAM_DRAW);
-        attr("p", 3, 0); attr("uv", 2, 12); attr("n", 3, 20); attr("al", 1, 32);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, g.tex.tex);
-        gl.uniform1i(gl.getUniformLocation(this.prog, "tex"), 0);
-        gl.uniform1i(gl.getUniformLocation(this.prog, "mode"), g.mode);
+        if (!g.n) continue;
+        gl.uniform1i(at("mode"), g.mode);
         if (g.mode === 0) { gl.disable(gl.BLEND); gl.depthMask(true); }
         else if (g.mode === 1) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(true); }
         else { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false); }
-        gl.drawArrays(gl.TRIANGLES, 0, g.v.length / 9);
+        drawGroup(g);
       }
       gl.depthMask(true);
     }
@@ -615,15 +681,19 @@ const Preview3D = (() => {
 
     /** Keeps drawing while the canvas is on the page. */
     run() {
+      this.paused = false;
+      if (this.running) return;
+      this.running = true;
       let last = performance.now();
       const frame = (now) => {
-        if (!this.canvas.isConnected) return;
+        if (!this.canvas.isConnected || this.paused) { this.running = false; return; }
         if (this.turnTo != null) {
           const d = ((((this.turnTo - this.yaw) % 360) + 540) % 360) - 180;
           this.yaw += d * Math.min(1, ((now - last) / 1000) * 6);
           if (Math.abs(d) < 0.5) this.turnTo = null;
         } else if (this.spin) this.yaw += ((now - last) / 1000) * 14;
         last = now;
+        this.onFrame?.(now);
         this.draw((now - this.started) / 50);
         requestAnimationFrame(frame);
       };

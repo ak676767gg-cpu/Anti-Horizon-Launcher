@@ -139,7 +139,7 @@ impl Busy {
     fn take(id: &str) -> Result<Busy, String> {
         let mut busy = BUSY.lock().unwrap();
         if busy.iter().any(|x| x == id) {
-            return Err("This instance is already getting ready.".into());
+            return Err("It's already getting ready.".into());
         }
         busy.push(id.to_string());
         Ok(Busy(id.to_string()))
@@ -185,6 +185,11 @@ struct Manifest {
 
 /// Fresh when online, the last good copy when not.
 async fn cached_json(url: &str, cache: &Path) -> Result<Value, String> {
+    if net::away() {
+        if let Some(v) = read_json(cache) {
+            return Ok(v);
+        }
+    }
     match net::get_json::<Value>(url).await {
         Ok(v) => {
             let _ = write_json(cache, &v);
@@ -291,6 +296,8 @@ pub struct Instance {
     pub memory_mb: u32,
     /// The other launcher's game folder it was copied from, so the import list can say it's already here.
     pub origin: String,
+    /// When its player gave it a picture of their own (pictures.rs); 0 shows Minecraft's.
+    pub picture: u64,
 }
 
 #[derive(Serialize)]
@@ -308,7 +315,7 @@ impl InstanceView {
 
 pub fn load_instance(id: &str) -> Result<Instance, String> {
     let mut inst: Instance =
-        read_json(&instance_dir(id)?.join("instance.json")).ok_or_else(|| "That instance no longer exists.".to_string())?;
+        read_json(&instance_dir(id)?.join("instance.json")).ok_or_else(|| "That version isn't here any more.".to_string())?;
     inst.id = id.to_string();
     Ok(inst)
 }
@@ -336,6 +343,28 @@ pub fn list_instances() -> Vec<InstanceView> {
     list.into_iter().map(|inst| InstanceView { running: running.contains(&inst.id), inst }).collect()
 }
 
+/// A version without a name is called what it is, "26.4", and a second one "26.4 (2)".
+fn free_name(version: &str, taken: &[String]) -> String {
+    let mut name = version.to_string();
+    let mut n = 2;
+    while taken.contains(&name) {
+        name = format!("{version} ({n})");
+        n += 1;
+    }
+    name
+}
+
+/// Gives it another name; an empty one goes back to its version.
+#[tauri::command(async)]
+pub fn rename_instance(instance: String, name: String) -> Result<(), String> {
+    let mut inst = load_instance(&instance)?;
+    inst.name = match name.trim() {
+        "" => free_name(&inst.version, &list_instances().iter().filter(|v| v.inst.id != instance).map(|v| v.inst.name.clone()).collect::<Vec<_>>()),
+        n => n.chars().take(48).collect(),
+    };
+    save_instance(&inst)
+}
+
 #[tauri::command]
 pub fn create_instance(name: String, version: String, loader: String, loader_version: String) -> Result<Instance, String> {
     safe_name(&version)?;
@@ -343,15 +372,8 @@ pub fn create_instance(name: String, version: String, loader: String, loader_ver
         return Err("Pick a mod loader.".into());
     }
     let loader_version = if loader == "vanilla" { String::new() } else { safe_name(&loader_version)?.to_string() };
-    let label = match loader.as_str() {
-        "fabric" => "Fabric",
-        "quilt" => "Quilt",
-        "forge" => "Forge",
-        "neoforge" => "NeoForge",
-        _ => "Minecraft",
-    };
-    let name: String = match name.trim() {
-        "" => format!("{label} {version}"),
+    let name = match name.trim() {
+        "" => free_name(&version, &list_instances().iter().map(|v| v.inst.name.clone()).collect::<Vec<_>>()),
         n => n.chars().take(48).collect(),
     };
     let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
@@ -378,11 +400,11 @@ pub(crate) fn to_recycle_bin(path: &Path) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn delete_instance(id: String) -> Result<(), String> {
     if is_running(&id) || BUSY.lock().unwrap().iter().any(|x| x == &id) {
-        return Err("Close Minecraft before deleting this instance.".into());
+        return Err("Close Minecraft before deleting this version.".into());
     }
     let dir = instance_dir(&id)?;
     if !dir.join("instance.json").exists() {
-        return Err("That instance no longer exists.".into());
+        return Err("That version isn't here any more.".into());
     }
     to_recycle_bin(&dir)
 }
@@ -684,7 +706,12 @@ async fn java_jobs(component: &str, jobs: &mut Vec<Job>) -> Result<PathBuf, Stri
     let want = opt(m, "sha1");
     let fresh = std::fs::read(&list).map(|b| Some(net::sha1_hex(&b)) == want).unwrap_or(false);
     if !fresh {
-        net::fetch(&Job { url: text(m, "url"), path: list.clone(), sha1: want, size: None }).await?;
+        // Without internet, the list of the Java that's here already does.
+        if let Err(err) = net::fetch(&Job { url: text(m, "url"), path: list.clone(), sha1: want, size: None }).await {
+            if !net::is_no_way(&err) || !list.exists() {
+                return Err(err);
+            }
+        }
     }
     let files: Value = read_json(&list).ok_or("The Java file list couldn't be read.")?;
     let dir = root().join("runtime").join(component);
@@ -1030,7 +1057,7 @@ pub async fn install_instance(app: AppHandle, id: String) -> Result<(), String> 
 /// Ends a game that won't close itself. Anything since its last autosave is lost, so the window asks first.
 #[tauri::command]
 pub fn stop_instance(id: String) -> Result<(), String> {
-    let pid = RUNNING.lock().unwrap().iter().find(|(x, _)| x == &id).map(|(_, pid)| *pid).ok_or("That instance isn't running.")?;
+    let pid = RUNNING.lock().unwrap().iter().find(|(x, _)| x == &id).map(|(_, pid)| *pid).ok_or("That version isn't running.")?;
     let dev = load_instance(&id).map(|i| i.dev).unwrap_or_default();
     STOPPED.lock().unwrap().push(id);
     // The development copy can run the client project, whose game runs under Gradle, outside this process tree.
@@ -1052,7 +1079,7 @@ pub fn stop_instance(id: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn launch_instance(app: AppHandle, id: String, quick: Option<crate::play::Quick>) -> Result<(), String> {
     if is_running(&id) {
-        return Err("This instance is already running.".into());
+        return Err("It's already running.".into());
     }
     let _busy = Busy::take(&id)?;
     let result = launch(&app, &id, quick.unwrap_or_default()).await;
@@ -1123,9 +1150,13 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
         #[cfg(debug_assertions)]
         return launch_dev(app, id, inst);
         #[cfg(not(debug_assertions))]
-        return Err("This is a development instance. It only runs in the launcher's development copy.".into());
+        return Err("This is a development version. It only runs in the launcher's development copy.".into());
     }
-    let account = crate::auth::account_for_launch().await?;
+    let (account, offline) = crate::auth::account_to_play().await?;
+    net::set_away(offline);
+    if offline && !quick.server.is_empty() {
+        return Err("You're offline, so servers can't be joined. Press Play for your own worlds.".into());
+    }
     let mut settings = store::load_settings();
     if inst.memory_mb > 0 {
         settings.memory_mb = inst.memory_mb;
@@ -1137,7 +1168,18 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
     }
     console::reset(app, id);
     console::note(app, id, &format!("Getting {} ready", inst.name));
-    let p = install(app, &mut inst).await?;
+    if offline {
+        console::note(app, id, &format!("No internet: playing offline as {}. Your worlds work; servers and Realms need a connection.", account.name));
+    }
+    let ready = install(app, &mut inst).await;
+    net::set_away(false);
+    let p = ready.map_err(|err| {
+        if net::is_no_way(&err) {
+            format!("You're offline, and {} isn't all on this PC yet. Play it once with internet, then it works without.", inst.name)
+        } else {
+            err
+        }
+    })?;
     progress(app, id, "Starting Minecraft", 0, 0);
     console::note(app, id, &format!("Starting Minecraft {} with Java {}", p.top, p.java_major));
 
@@ -1145,7 +1187,7 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
     std::fs::create_dir_all(game.join("logs")).map_err(e)?;
     crate::presets::ensure_client(app, &inst, &game, settings.client_everywhere).await;
     // Anything the mods need that isn't installed, so the game doesn't stop at "Incompatible mods found".
-    if inst.loader == "fabric" || inst.loader == "quilt" {
+    if !offline && (inst.loader == "fabric" || inst.loader == "quilt") {
         progress(app, id, "Checking what the mods need", 0, 0);
         if let Ok(f) = crate::deps::fix(id).await {
             if !f.added.is_empty() {
@@ -1201,6 +1243,9 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
     no_window(&mut cmd);
     let mut child = cmd.spawn().map_err(|err| format!("Java didn't start ({}): {err}", p.java.display()))?;
     console::pipe(app, id, &mut child, log);
+    if offline {
+        let _ = app.emit("offline", json!({ "id": id, "name": account.name }));
+    }
     watch(app, id, inst, child, settings.minimize_on_launch)
 }
 
@@ -1364,6 +1409,14 @@ fn kill_dev_game(project: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unnamed_versions_get_their_number() {
+        let taken = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(free_name("26.4", &[]), "26.4");
+        assert_eq!(free_name("26.4", &taken(&["26.3", "26.4"])), "26.4 (2)");
+        assert_eq!(free_name("26.4", &taken(&["26.4", "26.4 (2)"])), "26.4 (3)");
+    }
 
     // Builds the whole Java command for real version files (Mojang's and Fabric's) without downloading the game.
     // Needs the internet: cargo test -- --ignored --nocapture

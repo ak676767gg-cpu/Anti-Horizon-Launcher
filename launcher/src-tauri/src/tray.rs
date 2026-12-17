@@ -91,7 +91,7 @@ fn put_icon(app: &AppHandle) -> tauri::Result<()> {
 
 /// A game started: with the tray switch on (Settings), the window goes to the tray. Returns whether it did.
 pub fn game_started(app: &AppHandle) -> bool {
-    if !crate::store::load_settings().tray {
+    if !crate::store::load_settings().wait_in_tray {
         return false;
     }
     let Some(w) = app.get_webview_window("main") else { return false };
