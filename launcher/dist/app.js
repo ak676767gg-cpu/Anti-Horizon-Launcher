@@ -1495,8 +1495,8 @@ function news() {
     }
   }
   if (sd.data && !sd.data.daily.claimed) {
-    const { amounts, day, gift } = sd.data.daily;
-    list.push({ title: gift?.day === day ? `${gift.name} are ready` : `${amounts[day - 1]} Stardust is ready`, note: "Today's reward.", act: "Claim", run: openStardust });
+    const { amounts, day } = sd.data.daily, gift = giftOn(sd.data, day);
+    list.push({ title: gift ? `${gift.name} are ready` : `${amounts[day - 1]} Stardust is ready`, note: "Today's reward.", act: "Claim", run: openStardust });
   }
   for (const a of bell.mods) {
     list.push({ title: `${a.title} ${a.version} is out`, note: `${a.instance_name} was waiting for it.`, act: "Add it", run: () => addWaited(a) });
@@ -2528,10 +2528,14 @@ function openStardust() {
   loadStardust();
 }
 
+/** The wings a day of the seven gives this week (day 4 and day 7 can), or null when that day pays Stardust. */
+function giftOn(d, at) {
+  return (d?.daily.gifts || [d?.daily.gift]).find((g) => g?.day === at) || null;
+}
+
 /** The wings that came with today's claimed reward, or null. */
 function gotWings(d) {
-  const { gift, day, claimed } = d?.daily || {};
-  return gift && claimed && day === gift.day ? gift : null;
+  return d?.daily.claimed ? giftOn(d, d.daily.day) : null;
 }
 
 /** Opens the website's store in the browser, signed in, on a piece if one is given ("wings-phoenix"). */
@@ -2566,7 +2570,7 @@ function drawStardust(open) {
   const d = sd.data;
   const ready = !!d && !d.daily.claimed;
   const today = d ? d.daily.amounts[d.daily.day - 1] : 0;
-  const wings = d?.daily.gift?.day === d?.daily.day ? d?.daily.gift : null; // today's reward, when it isn't Stardust
+  const wings = d ? giftOn(d, d.daily.day) : null; // today's reward, when it isn't Stardust
   const tab = sdSlot;
   tab.hidden = !d;
   drawBell();
@@ -2602,13 +2606,13 @@ function stardustBody(d) {
     return plain(h("p", {}, "Your Stardust couldn't be loaded."), err, h("button", { class: "btn btn-line", type: "button", onclick: loadStardust }, "Try again"));
   }
 
-  const { amounts, day, claimed, gift } = d.daily;
+  const { amounts, day, claimed } = d.daily;
   const claiming = sd.busy === "stardust_claim";
   const steps = amounts.map((n, i) => {
     const at = i + 1;
     const now = at === day && !claimed;
     const done = at < day || (at === day && claimed);
-    const wings = gift?.day === at ? gift : null;
+    const wings = giftOn(d, at);
     const note = wings ? wings.name : now ? "Ready now" : at === day ? "Claimed today" : "";
     const picture = () => h("img", { class: "sd-wings", src: `cosmetics/thumb/${wings.slot}-${wings.id}.png`, width: "64", height: "50", alt: "" });
     const mark = !now ? h("span", { class: "sd-mark", "aria-hidden": "true" }, done ? icon("check") : null)
@@ -2621,13 +2625,13 @@ function stardustBody(d) {
       h("span", {}, `Day ${at}`, note ? h("small", {}, note) : null, done && (!note || wings) ? h("span", { class: "sr" }, ", claimed") : null),
       right);
   });
-  const next = (day % amounts.length) + 1;
+  const next = (day % amounts.length) + 1, nextGift = giftOn(d, next);
   return [
     h("ol", { class: "sd-trail", "aria-label": "Daily rewards" }, ...steps),
     h("div", { class: "sd-notes" },
       err,
 
-      h("p", { class: "sd-when" }, !claimed ? "Claim it within " : gift?.day === next ? `Next: ${gift.name} in ` : `Next: ${amounts[next - 1]} in `, h("span", { class: "sd-next" }, nextStardust())),
+      h("p", { class: "sd-when" }, !claimed ? "Claim it within " : nextGift ? `Next: ${nextGift.name} in ` : `Next: ${amounts[next - 1]} in `, h("span", { class: "sd-next" }, nextStardust())),
       h("p", {}, "Miss a day and you're back at day 1. Your Stardust stays."),
       h("button", { class: "btn btn-line btn-sm sd-store", type: "button", onclick: (e) => openStore("", e.currentTarget) }, "Open the store")),
   ];
