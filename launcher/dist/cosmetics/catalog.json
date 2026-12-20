@@ -12,7 +12,7 @@
         "frames": 40,
         "fps": 30,
         "hold": 1,
-        "times": 861,
+        "times": 150,
         "video": "wylor-mace",
         "crop": [
           0,
@@ -2405,6 +2405,404 @@
         227,
         230
       ]
+    }
+  ],
+  "trail": [
+    {
+      "id": "broken-star",
+      "name": "Broken Star",
+      "about": "A cracked white star that sheds black dots and shards behind you",
+      "sheet": 4,
+      "rig": true,
+      "smooth": true,
+      "head": {
+        "at": [
+          0,
+          13,
+          16
+        ],
+        "scale": 0.6,
+        "spin": 40,
+        "face": 30,
+        "sway": 45,
+        "bob": 1.0,
+        "glow": {
+          "cell": 0,
+          "size": 16,
+          "alpha": 0.32
+        }
+      },
+      "emit": [
+        {
+          "from": "head",
+          "rate": 90,
+          "life": [
+            0.7,
+            1.4
+          ],
+          "size": [
+            0.75,
+            0.25
+          ],
+          "cells": [
+            1
+          ],
+          "spread": [
+            2,
+            2,
+            0.8
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            9,
+            7,
+            6
+          ],
+          "gravity": 8,
+          "drag": 1.6,
+          "fade": 0.5,
+          "blend": 1
+        },
+        {
+          "from": "head",
+          "rate": 11,
+          "life": [
+            0.5,
+            1.0
+          ],
+          "size": [
+            4.2,
+            3.0
+          ],
+          "cells": [
+            2,
+            3,
+            4
+          ],
+          "spread": [
+            1.5,
+            1.5,
+            0.5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            5,
+            5,
+            4
+          ],
+          "gravity": 4,
+          "drag": 1.2,
+          "spin": [
+            -140,
+            140
+          ],
+          "turn": true,
+          "fade": 0.6,
+          "blend": 1
+        },
+        {
+          "from": "head",
+          "rate": 5,
+          "life": [
+            0.25,
+            0.5
+          ],
+          "size": [
+            1.4,
+            0.3
+          ],
+          "cells": [
+            5
+          ],
+          "spread": [
+            2,
+            2,
+            1
+          ],
+          "vary": [
+            3,
+            3,
+            3
+          ],
+          "blend": 2,
+          "fade": 0.6
+        }
+      ]
+    },
+    {
+      "id": "aurora",
+      "name": "Aurora",
+      "about": "Northern-lights curtains that ripple up from your footsteps",
+      "sheet": 4,
+      "smooth": true,
+      "ribbon": {
+        "at": [
+          0,
+          23.6,
+          3
+        ],
+        "every": 0.05,
+        "life": 1.8,
+        "band": [
+          0.0,
+          0.36
+        ],
+        "layers": [
+          {
+            "height": 22,
+            "side": 0,
+            "sway": 4.5,
+            "wave": 0.07,
+            "speed": 2.6,
+            "phase": 0,
+            "band": [
+              0.004,
+              0.355
+            ],
+            "alpha": 1.0
+          },
+          {
+            "height": 14,
+            "side": 1.2,
+            "sway": 5.5,
+            "wave": 0.1,
+            "speed": 2.1,
+            "phase": 2.1,
+            "band": [
+              0.38,
+              0.73
+            ],
+            "alpha": 0.9,
+            "lift": 0.4
+          }
+        ]
+      },
+      "emit": [
+        {
+          "rate": 26,
+          "at": [
+            0,
+            12,
+            12
+          ],
+          "spread": [
+            5,
+            9,
+            9
+          ],
+          "vel": [
+            0,
+            -8,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            2
+          ],
+          "cells": [
+            12,
+            13,
+            14
+          ],
+          "size": [
+            1.6,
+            0.4
+          ],
+          "life": [
+            0.6,
+            1.2
+          ],
+          "blend": 2,
+          "fade": 0.6
+        }
+      ]
+    },
+    {
+      "id": "glitch",
+      "name": "Glitch",
+      "about": "Broken pixels that tear and flicker in your wake",
+      "sheet": 4,
+      "emit": [
+        {
+          "rate": 95,
+          "at": [
+            0,
+            14,
+            4
+          ],
+          "spread": [
+            5,
+            9,
+            2
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            3,
+            3,
+            3
+          ],
+          "cells": [
+            0,
+            1,
+            2,
+            3,
+            8
+          ],
+          "size": [
+            1.7,
+            1.1
+          ],
+          "life": [
+            0.4,
+            0.9
+          ],
+          "jitter": {
+            "every": 0.08,
+            "x": 2.2,
+            "y": 0.4
+          },
+          "flicker": 0.3,
+          "fade": 0.2,
+          "blend": 1
+        },
+        {
+          "rate": 20,
+          "at": [
+            0,
+            12,
+            4
+          ],
+          "spread": [
+            4,
+            11,
+            2
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            2,
+            1,
+            2
+          ],
+          "cells": [
+            4,
+            5
+          ],
+          "size": [
+            2.2,
+            2.2
+          ],
+          "stretch": [
+            3,
+            7
+          ],
+          "life": [
+            0.25,
+            0.6
+          ],
+          "jitter": {
+            "every": 0.1,
+            "x": 3.5
+          },
+          "flicker": 0.35,
+          "fade": 0.15,
+          "blend": 1
+        },
+        {
+          "rate": 11,
+          "at": [
+            0,
+            14,
+            5
+          ],
+          "spread": [
+            4,
+            8,
+            2
+          ],
+          "vary": [
+            2,
+            2,
+            2
+          ],
+          "cells": [
+            6,
+            7
+          ],
+          "size": [
+            3.6,
+            2.8
+          ],
+          "life": [
+            0.3,
+            0.6
+          ],
+          "jitter": {
+            "every": 0.12,
+            "x": 2.5,
+            "y": 1
+          },
+          "flicker": 0.4,
+          "fade": 0.2,
+          "blend": 1
+        }
+      ]
+    }
+  ],
+  "pet": [
+    {
+      "id": "scuba-axolotl",
+      "name": "Scuba Axolotl",
+      "about": "A little axolotl in a dive mask, blowing bubbles through its snorkel",
+      "rig": true,
+      "scale": 0.6,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          -4.8,
+          -7.8,
+          -6
+        ],
+        "every": [
+          0.7,
+          1.6
+        ],
+        "burst": 3,
+        "rise": 10,
+        "life": [
+          1.4,
+          2.2
+        ],
+        "size": [
+          1.0,
+          1.5
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
     }
   ],
   "sets": {

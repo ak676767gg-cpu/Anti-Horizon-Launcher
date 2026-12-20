@@ -3725,7 +3725,7 @@ const COS_ABOUT = {
   antlers: "Antlers on a red band, strung with blinking lights",
   "frost-crown": "A crown of ice spikes with snow drifting round it",
   "snow-globe": "A snow globe floating above you, snow falling inside",
-  "clip-wylor-mace": "Given, never sold. The mace swings every 30 seconds",
+  "clip-wylor-mace": "Given, never sold. The mace swings, rests 5 seconds, and swings again",
 };
 /** Whether this account may wear it: a gift only if it was given to this account; others if free or owned. */
 function cosWearable(kind, id) {

@@ -432,7 +432,7 @@ dialog.inst-dialog{width:min(1040px,calc(100vw - 48px));height:min(760px,calc(10
 .fr-add{display:flex;gap:8px}
 .fr-add input{flex:1}
 .fr-hint{margin-top:-6px;color:var(--mute);font-size:12px}
-.fr-lists{display:grid;gap:6px;max-height:44vh;overflow-y:auto}
+.fr-lists{display:grid;grid-auto-rows:max-content;gap:6px;max-height:44vh;overflow-y:auto}
 .fr-sec{margin-top:8px;color:var(--soft);font-size:12.5px}
 .fr-line .btn-sm{flex:none}
 
@@ -558,7 +558,8 @@ kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 
    buttons stay. */
 dialog.panel{width:min(680px,calc(100vw - 48px))}
 .panel .sheet{max-height:calc(100vh - 50px);grid-template-rows:auto minmax(0,1fr) auto}
-.panel-body{display:grid;align-content:start;gap:14px;min-height:0;overflow-y:auto;margin-right:-8px;padding-right:8px;overscroll-behavior:contain}
+/* Rows keep their own height: a long list then scrolls here instead of being cut off at the bottom edge. */
+.panel-body{display:grid;grid-auto-rows:max-content;align-content:start;gap:14px;min-height:0;overflow-y:auto;margin-right:-8px;padding-right:8px;overscroll-behavior:contain}
 .panel-foot[hidden]{display:none}
 .panel-eyebrow:empty{display:none}
 .panel .fr-lists{max-height:none;overflow:visible}

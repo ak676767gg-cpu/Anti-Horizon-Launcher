@@ -362,7 +362,7 @@ select{-webkit-appearance:none;appearance:none;padding-right:32px!important;back
 .wl-cards>:not(.tile){grid-column:1/-1;place-self:center}
 
 .wl-bring{justify-content:center}
-.wl-list{display:grid;gap:6px;width:min(680px,100%);min-height:0;margin-top:6px;overflow-y:auto;text-align:left}
+.wl-list{display:grid;grid-auto-rows:max-content;gap:6px;width:min(680px,100%);min-height:0;margin-top:6px;overflow-y:auto;text-align:left}
 .wl-row{position:relative;display:grid;grid-template-columns:20px 92px minmax(0,1fr) auto;align-items:center;gap:16px;min-height:66px;padding:7px 18px 7px 16px;overflow:hidden;background:#15171f;cursor:pointer;transition:background .14s}
 .wl-row:hover{background:#1d2029}
 .wl-row:has(input:disabled){cursor:default}
