@@ -79,6 +79,10 @@ pub struct Look {
     pub wings: Option<String>,
     #[serde(default)]
     pub head: Option<String>,
+    #[serde(default)]
+    pub trail: Option<String>,
+    #[serde(default)]
+    pub pet: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -359,7 +363,7 @@ mod tests {
                 Ok((look, _)) => look,
                 Err(Fail::Offline(m) | Fail::Refused(m)) => panic!("{m}"),
             };
-            let want = Look { cape: None, wings: Some("angel".into()), head: Some("halo".into()) };
+            let want = Look { cape: None, wings: Some("angel".into()), head: Some("halo".into()), ..Default::default() };
             assert_eq!(ok(signed(&account, reqwest::Method::PUT, Some(&want)).await), want);
             assert_eq!(ok(signed(&account, reqwest::Method::GET, None).await), want);
             // A paid piece nobody bought is refused.

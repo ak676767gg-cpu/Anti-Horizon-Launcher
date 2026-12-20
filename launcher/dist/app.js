@@ -2875,13 +2875,13 @@ function pngBytes(dataUrl) {
 }
 
 /** A look with only what the catalog still has: an old preset may name a cape that's gone. */
-const presetLook = (p) => Object.fromEntries(["cape", "wings", "head"].map((k) => [k, !cos.catalog || cos.catalog[k]?.some((c) => c.id === p[k]) ? p[k] || null : null]));
+const presetLook = (p) => Object.fromEntries(["cape", "wings", "head", "trail", "pet"].map((k) => [k, !cos.catalog || cos.catalog[k]?.some((c) => c.id === p[k]) ? p[k] || null : null]));
 /** A preset as this account can wear it: one saved on another account may have a cape only that one was given. */
 function presetOn(p) {
   const look = presetLook(p);
   return cosWearable("cape", look.cape) ? look : { ...look, cape: null };
 }
-const lookWords = (p) => ["cape", "wings", "head"].map((k) => cos.catalog?.[k]?.find((c) => c.id === p[k])?.name).filter(Boolean).join(" · ") || "No cosmetics";
+const lookWords = (p) => ["cape", "wings", "head", "trail", "pet"].map((k) => cos.catalog?.[k]?.find((c) => c.id === p[k])?.name).filter(Boolean).join(" · ") || "No cosmetics";
 
 function presetsPane() {
   const list = cos.presets || [];
@@ -3684,7 +3684,7 @@ const cos = {
   catalog: null, saved: {}, look: {}, name: null, who: "", tab: "skin", busy: false, error: "", skin: "", slim: false,
   owned: [], store: null, loaded: false, blind: false,
 };
-const COS_TABS = [["skin", "Skin"], ["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"], ["emotes", "Emotes"], ["presets", "Presets"]];
+const COS_TABS = [["skin", "Skin"], ["cape", "Capes"], ["wings", "Wings"], ["head", "Hats"], ["trail", "Trails"], ["pet", "Pets"], ["emotes", "Emotes"], ["presets", "Presets"]];
 // Collection names come with the catalog; cos.set picks one per tab.
 const cosSet = {};
 
@@ -3730,6 +3730,7 @@ const COS_ABOUT = {
 /** Whether this account may wear it: a gift only if it was given to this account; others if free or owned. */
 function cosWearable(kind, id) {
   if (!id) return true;
+  if (kind === "trail" || kind === "pet") return true; // free for everyone
   if (kind === "cape" && !cos.catalog?.cape.find((c) => c.id === id)?.gift) return true;
   if (cos.owned.some((o) => o.slot === kind && o.id === id)) return true;
   return cos.store?.items?.[kind]?.find((x) => x.id === id)?.status === "free";
@@ -3743,7 +3744,7 @@ function cosTag(kind, id) {
     ? [h("img", { src: "img/stardust-small.svg", width: "15", height: "15", alt: "" }), amountOf(st.price), h("span", { class: "sr" }, " Stardust")]
     : [st.status === "reward" ? `Day ${st.day}` : "Locked"]));
 }
-const sameLook = (a, b) => ["cape", "wings", "head"].every((k) => (a[k] || null) === (b[k] || null));
+const sameLook = (a, b) => ["cape", "wings", "head", "trail", "pet"].every((k) => (a[k] || null) === (b[k] || null));
 
 const skinChanged = () => !!skin.profile && (!!skin.bytes || skin.variant !== skin.profile.variant);
 const lookChanged = () => !sameLook(cos.look, cos.saved);
@@ -3792,7 +3793,7 @@ async function loadWardrobe() {
   ]);
   if (who !== signedInAs()) return; // another account was picked while this was on its way
   const got = (r, or) => (r.status === "fulfilled" && r.value) || or;
-  cos.catalog = got(catalog, { cape: [], wings: [], head: [] });
+  cos.catalog = got(catalog, { cape: [], wings: [], head: [], trail: [], pet: [] });
   cos.emotes = got(emotes, []);
   cos.presets = got(presets, cos.presets || []);
   skin.defaults = got(defaults, []);
@@ -3923,7 +3924,7 @@ function drawWorn() {
   const locked = ["wings", "head"].map((k) => [k, cos.look[k]]).filter(([k, id]) => id && !cosWearable(k, id))
     .map(([k, id]) => ({ item: `${k}-${id}`, day: cos.store?.items?.[k]?.find((x) => x.id === id && x.status === "reward")?.day }));
   const forSale = locked.find((x) => !x.day);
-  const on = [skin.picked, !cos.look.cape && mcCape() ? capeName(mcCape()) : "", ...["cape", "wings", "head"].map((k) => cos.catalog?.[k]?.find((c) => c.id === cos.look[k])?.name)].filter(Boolean);
+  const on = [skin.picked, !cos.look.cape && mcCape() ? capeName(mcCape()) : "", ...["cape", "wings", "head", "trail", "pet"].map((k) => cos.catalog?.[k]?.find((c) => c.id === cos.look[k])?.name)].filter(Boolean);
   const v = you.viewer;
   const canFly = v && cos.look.wings && v.rigged.has(cos.look.wings);
   const main = !cos.name

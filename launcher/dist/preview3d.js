@@ -1,4 +1,4 @@
-// A small 3D player for the Cosmetics tab: the player's own skin with a cape, wings and head piece, drawn with WebGL.
+// A small 3D player for the Cosmetics tab: the player's own skin with a cape, wings, head piece, trail and pet, drawn with WebGL.
 // It uses the same shapes, sizes and motion as the Anti-Horizon client mod draws in game (CosmeticsLayer.java), so
 // what you see here is what others see. Model space is Minecraft's: 1 unit = 1 skin pixel, y down, the face at -z.
 "use strict";
@@ -70,10 +70,10 @@ const Preview3D = (() => {
   // ---------------------------------------------------------------- the player and the cosmetics
 
   /** Draws the player, posed (an emote blended in, if one plays); returns the body's and head's matrices. */
-  function player(batches, skinTex, slim, t, play, seconds) {
+  function player(batches, skinTex, slim, t, play, seconds, walk) {
     const base = batches.get(skinTex, 0);
     const swing = Math.sin(t * 0.067) * 0.05, out = Math.cos(t * 0.09) * 0.05 + 0.05;
-    const P = posed(play, seconds, swing, out);
+    const P = posed(play, seconds, swing, out, walk);
     const M = (q) => chain(T(q.p[0], q.p[1], q.p[2]), RZ(q.r[2]), RY(q.r[1]), RX(q.r[0]));
     const aw = slim ? 3 : 4;
     const parts = [
@@ -115,7 +115,7 @@ const Preview3D = (() => {
   }
 
   /** Each part's place (pixels) and turn (radians, x y z): standing still, with the emote playing blended in. */
-  function posed(play, seconds, swing, out) {
+  function posed(play, seconds, swing, out, walk) {
     const P = {
       head: { p: [0, 0, 0], r: [0, 0, 0] },
       body: { p: [0, 0, 0], r: [0, 0, 0] },
@@ -124,6 +124,12 @@ const Preview3D = (() => {
       rightLeg: { p: [-1.9, 12, 0], r: [0, 0, 0] },
       leftLeg: { p: [1.9, 12, 0], r: [0, 0, 0] },
     };
+    if (walk != null) {
+      // Minecraft's walk: legs swing 0.6 radians each way, arms the other way a little less.
+      const c = Math.cos(walk);
+      P.rightLeg.r[0] = c * 0.6; P.leftLeg.r[0] = -c * 0.6;
+      P.rightArm.r[0] = -c * 0.45 + swing; P.leftArm.r[0] = c * 0.45 - swing;
+    }
     if (!play) return P;
     const e = play.emote, age = seconds - play.start;
     let w = smooth(age / FADE_IN);
@@ -410,6 +416,136 @@ const Preview3D = (() => {
     }
   }
 
+  // ---------------------------------------------------------------- trails and pets
+  // Trails follow your footsteps and pets float at your shoulder, as the client mod draws them (TrailsLayer.java,
+  // PetLayer.java read the same catalog entries). The game moves particles in the world; here the player walks on the
+  // spot and the world slides past at walking speed, so a trail streams out behind just as it would.
+  //
+  // A trail in the catalog: { sheet (cells across its sprite sheet), head?, emit: [...], ribbon? }
+  //   head:   a Blockbench rig (rigs/trail/<id>.json) that rides behind your heels: { at, scale, spin (degrees a second
+  //           it rolls), face and sway (degrees it turns about y, and swings either side of that), bob, glow }
+  //   emit:   particle emitters: { rate (a second), life [min, max], size [start, end], cells [...], at [x, y, z] and
+  //           spread [x, y, z] (pixels, your model space), vel [x, y, z] and vary (pixels a second), gravity, drag,
+  //           spin [min, max] (degrees a second), blend (1 see-through, 2 glow), fade (0..1, the share of its life
+  //           spent fading out), jitter: { every, x, y } (snaps sideways every so often), flicker (chance of hiding
+  //           at each snap), from: "head" (emit from where the head piece is) }
+  //   ribbon: curtains that hang from the footsteps: { band: [v0, v1] (rows of the sheet), every (seconds between
+  //           points), life, layers: [{ height, side, sway, wave, speed, phase, band, alpha }] }
+
+  const WALK_SPEED = 69; // pixels a second: Minecraft's walking speed (4.317 blocks a second)
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+  /** A camera-facing square: centre (GL space), half size, turn (radians), cell of an n x n sheet, opacity. */
+  function sprite(b, cam, c, half, turn, cell, n, alpha, stretch = 1) {
+    const cs = Math.cos(turn), sn = Math.sin(turn);
+    const r = cam.right.map((v, i) => (v * cs + cam.up[i] * sn) * half * stretch);
+    const u = cam.up.map((v, i) => (v * cs - cam.right[i] * sn) * half);
+    const at = (sx, sy) => [c[0] + r[0] * sx + u[0] * sy, c[1] + r[1] * sx + u[1] * sy, c[2] + r[2] * sx + u[2] * sy];
+    b.noHalo = true; // particles don't get the Wardrobe's starlight rim
+    const e = 0.004, cx = (cell % n) / n, cy = Math.floor(cell / n) / n, w = 1 / n;
+    b.quad(I(), at(-1, 1), at(1, 1), at(1, -1), at(-1, -1),
+      [cx + e, cy + e], [cx + w - e, cy + e], [cx + w - e, cy + w - e], [cx + e, cy + w - e], cam.toward, alpha);
+  }
+
+  /** Particles in the world (model space, y down; the player stands at z = -walked). */
+  class Particles {
+    constructor() { this.list = []; }
+    add(p) { if (this.list.length < 900) this.list.push(p); }
+    step(dt, seconds) {
+      for (const p of this.list) {
+        p.age += dt;
+        const drag = Math.exp(-(p.drag || 0) * dt);
+        p.v[0] *= drag; p.v[1] *= drag; p.v[2] *= drag;
+        p.v[1] += (p.gravity || 0) * dt;
+        p.p[0] += p.v[0] * dt; p.p[1] += p.v[1] * dt; p.p[2] += p.v[2] * dt;
+        p.turn += (p.spin || 0) * dt;
+        if (p.wobble) p.p[0] += Math.sin(seconds * 7 + p.seed * 9) * p.wobble * dt;
+        if (p.jitter && seconds >= p.nextJitter) {
+          p.nextJitter = seconds + p.jitter.every * rnd(0.6, 1.4);
+          p.off = [rnd(-1, 1) * p.jitter.x, rnd(-1, 1) * (p.jitter.y || 0)];
+          p.hidden = Math.random() < (p.flicker || 0);
+        }
+      }
+      this.list = this.list.filter((p) => p.age < p.life);
+    }
+    draw(batches, cam, walked) {
+      for (const p of this.list) {
+        if (p.hidden || !p.tex) continue;
+        const k = p.age / p.life;
+        const size = p.size[0] + (p.size[1] - p.size[0]) * k;
+        const fade = p.fade ? Math.min(1, (1 - k) / p.fade) : 1;
+        const fadeIn = Math.min(1, p.age / 0.06);
+        const o = p.off || [0, 0];
+        const c = point(FLIP, p.p[0] + o[0], p.p[1] + o[1], p.p[2] + walked);
+        sprite(batches.get(p.tex, p.blend), cam, c, size / 2, p.turn, p.cell, p.sheet, fade * fadeIn * (p.alpha ?? 1), p.stretch || 1);
+      }
+    }
+  }
+
+  /** The player's body turn (radians about y) is 0 here: "behind" is +z and "your right" is -x, as in model space. */
+  function emitFrom(e, origin) {
+    const s = e.spread || [0, 0, 0];
+    return [origin[0] + rnd(-1, 1) * s[0], origin[1] + rnd(-1, 1) * s[1], origin[2] + rnd(-1, 1) * s[2]];
+  }
+
+  function emitter(parts, e, tex, sheet, dt, seconds, walked, origin) {
+    if (!tex) return;
+    e._acc = (e._acc || 0) + e.rate * dt;
+    while (e._acc >= 1) {
+      e._acc -= 1;
+      const at = emitFrom(e, origin || e.at);
+      const vary = e.vary || [0, 0, 0];
+      parts.add({
+        p: [at[0], at[1], at[2] - walked],
+        v: (e.vel || [0, 0, 0]).map((v, i) => v + rnd(-1, 1) * vary[i]),
+        age: 0, life: rnd(e.life[0], e.life[1]), size: [e.size[0] * rnd(0.8, 1.2), e.size[1] * rnd(0.8, 1.2)],
+        cell: pick(e.cells), sheet, tex, blend: e.blend ?? 1, gravity: e.gravity, drag: e.drag,
+        spin: e.spin ? (rnd(e.spin[0], e.spin[1]) * Math.PI) / 180 : 0, turn: e.turn ? rnd(0, Math.PI * 2) : 0,
+        fade: e.fade ?? 0.4, jitter: e.jitter, flicker: e.flicker, nextJitter: 0, seed: Math.random(),
+        wobble: e.wobble, stretch: e.stretch ? rnd(e.stretch[0], e.stretch[1]) : 1, alpha: e.alpha,
+      });
+    }
+  }
+
+  /** Aurora curtains: a strip of points left behind the feet, each a hanging band that waves and fades. */
+  function ribbon(batches, tex, rib, points, seconds, walked) {
+    if (!tex) return;
+    const n = rib.sheet || 1;
+    for (const L of rib.layers) {
+      const b = batches.get(tex, 2);
+      b.noHalo = true;
+      const [v0, v1] = L.band || rib.band;
+      const col = (pt) => {
+        const age = seconds - pt.t;
+        const k = age / rib.life;
+        const grow = Math.min(1, age / 0.18); // rises out of the step
+        const env = grow * Math.max(0, 1 - k) ** 1.4;
+        const sway = Math.sin(age * L.speed - pt.z * L.wave + L.phase) * L.sway;
+        const x = pt.x + L.side + sway, z = pt.z + walked;
+        const h = L.height * (0.55 + 0.45 * grow) * (0.85 + 0.15 * Math.sin(pt.z * 0.21 + seconds * 2.1 + L.phase));
+        const lift = L.lift || 0;
+        return { bottom: point(FLIP, x, pt.y - lift, z), top: point(FLIP, x + sway * 0.6, pt.y - lift - h, z), a: env * (L.alpha ?? 1) * (0.7 + 0.3 * Math.sin(pt.z * 0.37 - seconds * 3 + L.phase)) };
+      };
+      let prev = null;
+      points.forEach((pt, i) => {
+        const c = col(pt);
+        if (prev) {
+          const u0 = ((i - 1) % 8) / 8, u1 = u0 + 1 / 8;
+          const a = (prev.a + c.a) / 2;
+          if (a > 0.003) b.quad(I(), prev.top, c.top, c.bottom, prev.bottom, [u0, v0], [u1, v0], [u1, v1], [u0, v1], [0, 0, 1], a);
+        }
+        prev = c;
+      });
+    }
+  }
+
+  /** Where the pet floats (model space), wandering a little round its spot at your shoulder. */
+  function petSpot(pet, seconds) {
+    const at = pet.follow?.at || [-15, -5, 5];
+    return [at[0] + Math.sin(seconds * 0.7) * 1.6, at[1] + Math.sin(seconds * 1.3) * 1.2, at[2] + Math.cos(seconds * 0.5) * 1.4];
+  }
+
   // ---------------------------------------------------------------- WebGL
 
   const VS = `attribute vec3 p; attribute vec2 uv; attribute vec3 n; attribute float al; uniform mat4 vp; uniform vec2 nudge;
@@ -457,6 +593,15 @@ const Preview3D = (() => {
       this.rigged = new Set(cat ? (cat.wings || []).filter((c) => c.rig).map((c) => c.id) : []);
       this.rigs = new Map();
       this.flying = !!opts.flying;
+      this.trails = cat ? Object.fromEntries((cat.trail || []).map((c) => [c.id, c])) : {};
+      this.pets = cat ? Object.fromEntries((cat.pet || []).map((c) => [c.id, c])) : {};
+      // Walking on the spot (the world sliding past) shows a trail as others see it; a trail turns it on by itself.
+      this.walking = opts.walking;
+      this.walked = 0;
+      this.parts = new Particles();
+      this.steps = [];
+      this.lastSeconds = null;
+      this.nextBubble = 0;
       this.base = opts.base || "cosmetics/";
       this.videoUrl = opts.video;
       this.videos = new Map();
@@ -570,7 +715,12 @@ const Preview3D = (() => {
         this.emote = null;
         this.onEmoteEnd?.();
       }
-      ({ body: BODY, head: HEAD } = player(batches, skin, this.slim, t, this.emote, seconds));
+      const trail = this.trails[L.trail];
+      const walking = this.walking ?? !!trail;
+      const dt = this.lastSeconds == null ? 0 : Math.min(0.1, Math.max(0, seconds - this.lastSeconds));
+      this.lastSeconds = seconds;
+      if (walking) this.walked += WALK_SPEED * dt;
+      ({ body: BODY, head: HEAD } = player(batches, skin, this.slim, t, this.emote, seconds, walking && !this.emote ? (this.walked / WALK_SPEED) * Math.PI * 1.8 : null));
       const clip = this.clips[L.cape];
       const playing = clip ? this.video(clip.video) : null;
       if (clip) liveCape(batches, tex("cape", L.cape), playing || tex("cape", `${L.cape}-face`), playing ? clip.crop : [0, 0, 1, 1], t);
@@ -582,6 +732,48 @@ const Preview3D = (() => {
       const pixel = item && item.kind === "model" || item?.kind === "orbit";
       if (item?.kind === "rig") rigDraw(batches, this.rig(`head/${L.head}`), tex("head", L.head, false), HEAD, (performance.now() - this.started) / 1000, "idle");
       else head(batches, item, tex("head", L.head, !pixel), item?.kind === "singularity" ? { core: tex("head", `${L.head}-core`), ring: tex("head", `${L.head}-ring`) } : {}, t);
+
+      // Trails and pets.
+      const turned = chain(RY(-deg(this.yaw)), RX(-deg(this.pitch)));
+      const cam = { right: dir(turned, 1, 0, 0), up: dir(turned, 0, 1, 0), toward: dir(turned, 0, 0, 1) };
+      if (trail) {
+        const sheet = tex("trail", L.trail, !!trail.smooth);
+        let headAt = null;
+        if (trail.head) {
+          const H = trail.head;
+          headAt = [H.at[0], H.at[1] + Math.sin(seconds * 2.2) * (H.bob || 0), H.at[2]];
+          const sc = H.scale || 1;
+          const base = mul(FLIP, chain(T(...headAt), RY(deg((H.face || 0) + Math.sin(seconds * 0.9) * (H.sway || 0))), RZ(deg(seconds * (H.spin || 0))), RX(deg(H.tilt || 0)), S(sc, sc, sc)));
+          if (H.glow && sheet) sprite(batches.get(sheet, 2), cam, point(FLIP, ...headAt), H.glow.size / 2, 0, H.glow.cell, trail.sheet, H.glow.alpha * (0.85 + 0.15 * Math.sin(seconds * 5)));
+          rigDraw(batches, this.rig(`trail/${L.trail}`), tex("trail", `${L.trail}-model`, false), base, seconds, "idle");
+        }
+        if (walking) for (const e of trail.emit || []) emitter(this.parts, e, sheet, trail.sheet, dt, seconds, this.walked, e.from === "head" && headAt ? headAt.map((v, i) => v + (e.at?.[i] || 0)) : e.at);
+        const rib = trail.ribbon;
+        if (rib) {
+          const last = this.steps[this.steps.length - 1];
+          if (walking && (!last || seconds - last.t >= rib.every)) this.steps.push({ x: rib.at[0], y: rib.at[1], z: rib.at[2] - this.walked, t: seconds });
+          this.steps = this.steps.filter((p) => seconds - p.t < rib.life);
+          // The newest point rides along with the feet so the curtain starts right at them.
+          const live = walking ? [...this.steps, { x: rib.at[0], y: rib.at[1], z: rib.at[2] - this.walked, t: seconds }] : this.steps;
+          ribbon(batches, sheet, { ...rib, sheet: trail.sheet }, live.slice().reverse(), seconds, this.walked);
+        }
+      } else this.steps = [];
+      const pet = this.pets[L.pet];
+      if (pet) {
+        const spot = petSpot(pet, seconds), sc = pet.scale || 1;
+        const place = chain(T(...spot), RY(deg(pet.follow?.turn ?? 0) + Math.sin(seconds * 0.6) * 0.15), S(sc, sc, sc));
+        rigDraw(batches, this.rig(`pet/${L.pet}`), tex("pet", L.pet, false), mul(FLIP, place), seconds, walking ? "swim" : "idle");
+        const bub = pet.bubbles;
+        if (bub && seconds >= this.nextBubble && tex("pet", L.pet, false)) {
+          this.nextBubble = seconds + rnd(bub.every[0], bub.every[1]);
+          const from = point(place, ...bub.at);
+          for (let i = 0, n = 1 + Math.floor(Math.random() * (bub.burst || 1)); i < n; i++)
+            this.parts.add({ p: [from[0], from[1] - i * 1.4, from[2] - this.walked], v: [rnd(-1, 1), -bub.rise * rnd(0.8, 1.2), walking ? 0 : rnd(-1, 1)], age: 0, life: rnd(bub.life[0], bub.life[1]),
+              size: [bub.size[0] * rnd(0.8, 1.2), bub.size[1]], cell: bub.cell, sheet: bub.sheet, tex: tex("pet", L.pet, false), blend: 1, fade: 0.25, turn: 0, wobble: 4, seed: Math.random() });
+        }
+      }
+      this.parts.step(dt, seconds);
+      this.parts.draw(batches, cam, this.walked);
 
       const dist = 96 / this.zoom;
       const view = chain(T(0, 0, -dist), RX(deg(this.pitch)), RY(deg(this.yaw)), T(0, this.target, 0));
@@ -633,7 +825,7 @@ const Preview3D = (() => {
             const a = deg(i * 45), up = 0.62 + 0.38 * Math.sin(a); // brightest along the top
             gl.uniform4f(at("halo"), 0.76, 0.84, 1, alpha * up);
             gl.uniform2f(at("nudge"), (Math.cos(a) * far * px * 2) / w, (Math.sin(a) * far * px * 2) / h);
-            for (const g of order) if (g.n && g.mode !== 2) drawGroup(g);
+            for (const g of order) if (g.n && g.mode !== 2 && !g.noHalo) drawGroup(g);
           }
         }
         gl.uniform4f(at("halo"), 0, 0, 0, 0);
