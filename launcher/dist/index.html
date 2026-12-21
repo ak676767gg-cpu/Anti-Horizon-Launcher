@@ -61,7 +61,7 @@
 
 <header class="top" data-tauri-drag-region>
   <div class="top-left" data-tauri-drag-region>
-    <div class="brand" data-tauri-drag-region><img id="brand-logo" alt="" width="30" height="30" hidden><span>Anti Horizon</span></div>
+    <div class="brand" data-tauri-drag-region><img id="brand-logo" src="img/logo-white.svg" alt="" width="29" height="30"><span>Anti Horizon</span></div>
     <button class="top-btn" id="bell" type="button" aria-expanded="false" aria-controls="bell-menu" aria-label="Notifications" title="Notifications"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg><span class="bell-dot" id="bell-dot" hidden></span></button>
     <div class="drop bell-menu" id="bell-menu" role="group" aria-label="Notifications" hidden></div>
   </div>
@@ -245,7 +245,7 @@
           <label class="switch"><input type="checkbox" id="s-jei"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD and the aurora title screen) to every Fabric version you have on 1.21.11 or 26.1 to 26.3 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
+          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD and the aurora title screen) to every Fabric version you have on 1.21.9 to 1.21.11 or 26.1 to 26.3 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
           <label class="switch"><input type="checkbox" id="s-client"><span></span></label>
         </div>
         <div class="setting">
@@ -326,26 +326,6 @@
   </div>
 </dialog>
 
-<dialog id="dlg-console" class="console" aria-labelledby="console-title">
-  <div class="sheet console-sheet">
-    <header class="sheet-head console-headbar">
-      <div class="console-name"><h2 id="console-title">Console</h2><span class="console-of" id="console-of"></span><span id="console-state"></span></div>
-      <div class="console-tools">
-        <div class="seg" id="console-filter" role="group" aria-label="Show">
-          <button type="button" data-f="all" aria-pressed="true">All</button>
-          <button type="button" data-f="warn" aria-pressed="false">Warnings</button>
-          <button type="button" data-f="error" aria-pressed="false">Errors</button>
-        </div>
-        <label class="search console-search"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><input id="console-search" type="search" placeholder="Find in log" aria-label="Find in log" autocomplete="off" spellcheck="false"></label>
-        <button class="tool" type="button" id="console-copy" title="Copy what is shown" aria-label="Copy what is shown"><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg></button>
-        <button class="tool" type="button" id="console-folder" title="Open the logs folder" aria-label="Open the logs folder"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg></button>
-        <button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button>
-      </div>
-    </header>
-    <div class="console-lines" id="console-lines" role="log" tabindex="0"></div>
-    <button class="console-latest" type="button" id="console-latest" hidden>Jump to latest</button>
-  </div>
-</dialog>
 
 <dialog id="dlg-mod" class="mod-dialog" aria-labelledby="mod-title">
   <div class="mod-page" id="mod-page"></div>

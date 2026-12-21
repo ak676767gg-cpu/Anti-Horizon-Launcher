@@ -27,7 +27,7 @@
 .top-left{position:relative;display:flex;align-items:center;justify-self:start;gap:12px;margin-left:calc(var(--pad) - 14px)}
 .brand{display:flex;align-items:center;gap:10px;font:600 20px/1 var(--title);letter-spacing:-.01em;white-space:nowrap;transform-origin:0 50%}
 .brand *{pointer-events:none}
-.brand img{width:30px;height:30px}
+.brand img{width:29px;height:30px}
 /* Where you are is simply the white one. */
 .tabs-nav{display:flex;gap:6px}
 .nav-item{height:44px;padding:0 18px;border:0;background:none;color:#a3a8b4;font:600 19px/1 var(--title);transition:color .16s}

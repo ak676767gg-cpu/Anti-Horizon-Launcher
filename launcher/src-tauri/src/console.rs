@@ -206,3 +206,40 @@ mod tests {
         assert_eq!(out[2], "\tat a.b(C.java:1)");
     }
 }
+
+/// Opens an instance's console in a window of its own, so it can sit beside the game or on another screen.
+/// One window per instance: asking again brings the open one forward. Async, because building a window
+/// from a command that runs on the main thread deadlocks on Windows.
+#[tauri::command]
+pub async fn console_window(app: AppHandle, id: String, name: String) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    // Window labels take letters, digits, '-' and '_'; anything else (and '_' itself) is spelled out in hex,
+    // so two instance ids never share a window.
+    let mut label = String::from("console-");
+    for c in id.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            label.push(c);
+        } else {
+            label.push_str(&format!("_{:x}", c as u32));
+        }
+    }
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let script = format!("window.__AH_CONSOLE__ = {};", serde_json::to_string(&id).map_err(|e| e.to_string())?);
+    let title = if name.trim().is_empty() { "Console".to_string() } else { format!("{} \u{b7} Console", name.trim()) };
+    let window = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("console.html".into()))
+        .title(title)
+        .inner_size(1000.0, 680.0)
+        .min_inner_size(560.0, 360.0)
+        .theme(Some(tauri::Theme::Dark))
+        .background_color(tauri::window::Color(14, 15, 20, 255))
+        .initialization_script(&script)
+        .build()
+        .map_err(|e| e.to_string())?;
+    crate::platform::taskbar_icon(&window);
+    Ok(())
+}

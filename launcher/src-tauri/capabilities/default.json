@@ -1,7 +1,10 @@
 {
   "identifier": "default",
-  "description": "The launcher window: its own commands, progress events, and its own title bar (drag, minimise, maximise, close).",
-  "windows": ["main"],
+  "description": "The launcher window and its console windows: their own commands, progress events, and the launcher's own title bar (drag, minimise, maximise, close).",
+  "windows": [
+    "main",
+    "console-*"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

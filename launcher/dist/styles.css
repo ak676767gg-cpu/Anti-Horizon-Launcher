@@ -192,6 +192,9 @@ dialog.console{width:min(1120px,calc(100vw - 48px));height:min(740px,calc(100vh 
 .console-lines .console-empty{padding:28px 6px;color:var(--mute);font-family:var(--sans);text-align:center}
 .console-latest{position:absolute;right:42px;bottom:40px;height:32px;padding:0 14px;border:1px solid rgba(242,197,114,.5);background:rgba(7,8,11,.9);box-shadow:0 10px 30px rgba(0,0,0,.5);color:var(--gold);font-size:12.5px;animation:rise .3s var(--out)}
 .console-latest:hover{background:var(--gold);color:var(--void)}
+.console-window{background:var(--night)}
+.console-window .console-sheet{height:100%}
+.console-window h1{margin:0;font:600 23px/1.2 var(--title);letter-spacing:-.01em}
 .tag-dev{border-color:rgba(181,230,206,.4);color:var(--mint)}
 .live-off{color:var(--mute)}
 

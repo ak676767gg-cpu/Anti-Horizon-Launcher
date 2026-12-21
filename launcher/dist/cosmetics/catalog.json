@@ -2763,6 +2763,1351 @@
           "blend": 1
         }
       ]
+    },
+    {
+      "id": "inferno",
+      "name": "Inferno",
+      "about": "Pixel flames lick up from every step, throwing embers and smoke behind you",
+      "sheet": 4,
+      "ribbon": {
+        "at": [
+          0,
+          23.8,
+          2.5
+        ],
+        "every": 0.04,
+        "life": 0.65,
+        "band": [
+          0.755,
+          0.995
+        ],
+        "layers": [
+          {
+            "height": 7,
+            "side": 0,
+            "sway": 1.2,
+            "wave": 0.45,
+            "speed": 11,
+            "phase": 0,
+            "alpha": 0.95,
+            "band": [
+              0.755,
+              0.995
+            ]
+          },
+          {
+            "height": 4.5,
+            "side": 0.8,
+            "sway": 1.6,
+            "wave": 0.6,
+            "speed": 14,
+            "phase": 1.7,
+            "alpha": 1.0,
+            "band": [
+              0.755,
+              0.995
+            ]
+          }
+        ]
+      },
+      "emit": [
+        {
+          "rate": 95,
+          "at": [
+            0,
+            23,
+            2.5
+          ],
+          "spread": [
+            3,
+            0.6,
+            1.5
+          ],
+          "vel": [
+            0,
+            -13,
+            0
+          ],
+          "vary": [
+            2,
+            3,
+            2
+          ],
+          "gravity": -8,
+          "drag": 1.4,
+          "cells": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "size": [
+            5.6,
+            1.6
+          ],
+          "life": [
+            0.45,
+            0.85
+          ],
+          "wobble": 6,
+          "fade": 0.5,
+          "blend": 2
+        },
+        {
+          "rate": 28,
+          "at": [
+            0,
+            22,
+            3
+          ],
+          "spread": [
+            3,
+            2,
+            2
+          ],
+          "vel": [
+            0,
+            -9,
+            0
+          ],
+          "vary": [
+            5,
+            4,
+            4
+          ],
+          "gravity": -5,
+          "drag": 0.6,
+          "cells": [
+            4,
+            5,
+            6
+          ],
+          "size": [
+            1.6,
+            0.8
+          ],
+          "life": [
+            0.8,
+            1.6
+          ],
+          "wobble": 12,
+          "jitter": {
+            "every": 0.09,
+            "x": 0.25
+          },
+          "flicker": 0.15,
+          "fade": 0.4,
+          "blend": 2
+        },
+        {
+          "rate": 11,
+          "at": [
+            0,
+            16,
+            5
+          ],
+          "spread": [
+            2.5,
+            2,
+            2
+          ],
+          "vel": [
+            0,
+            -7,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            2
+          ],
+          "gravity": -2,
+          "drag": 0.8,
+          "cells": [
+            8,
+            9
+          ],
+          "size": [
+            3.0,
+            6.5
+          ],
+          "life": [
+            0.8,
+            1.4
+          ],
+          "spin": [
+            -60,
+            60
+          ],
+          "turn": true,
+          "wobble": 4,
+          "alpha": 0.55,
+          "fade": 0.7,
+          "blend": 1
+        }
+      ]
+    },
+    {
+      "id": "frostbite",
+      "name": "Frostbite",
+      "about": "Snow swirls in your wake while ice shards crack up out of your footsteps",
+      "sheet": 4,
+      "emit": [
+        {
+          "rate": 72,
+          "at": [
+            0,
+            11,
+            6
+          ],
+          "spread": [
+            6,
+            9,
+            4
+          ],
+          "vel": [
+            0,
+            3,
+            0
+          ],
+          "vary": [
+            3,
+            2,
+            3
+          ],
+          "gravity": 2.5,
+          "drag": 0.8,
+          "cells": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "size": [
+            4.0,
+            2.8
+          ],
+          "life": [
+            1.3,
+            2.3
+          ],
+          "spin": [
+            -90,
+            90
+          ],
+          "turn": true,
+          "wobble": 9,
+          "fade": 0.4,
+          "blend": 2
+        },
+        {
+          "rate": 9,
+          "at": [
+            0,
+            23.9,
+            2.5
+          ],
+          "spread": [
+            2.6,
+            0,
+            1
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            0,
+            0,
+            0
+          ],
+          "cells": [
+            8,
+            9
+          ],
+          "size": [
+            1.2,
+            6.0
+          ],
+          "life": [
+            0.6,
+            0.9
+          ],
+          "fade": 0.35,
+          "blend": 2
+        },
+        {
+          "rate": 24,
+          "at": [
+            0,
+            14,
+            4
+          ],
+          "spread": [
+            5,
+            9,
+            3
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            2
+          ],
+          "cells": [
+            4,
+            5
+          ],
+          "size": [
+            2.4,
+            0.8
+          ],
+          "life": [
+            0.4,
+            0.9
+          ],
+          "jitter": {
+            "every": 0.12,
+            "x": 0.2
+          },
+          "flicker": 0.35,
+          "fade": 0.5,
+          "blend": 2
+        },
+        {
+          "rate": 10,
+          "at": [
+            0,
+            22.5,
+            4
+          ],
+          "spread": [
+            3,
+            1,
+            2
+          ],
+          "vel": [
+            0,
+            -1,
+            0
+          ],
+          "vary": [
+            2,
+            0.5,
+            2
+          ],
+          "drag": 0.5,
+          "cells": [
+            12
+          ],
+          "size": [
+            2.5,
+            6
+          ],
+          "life": [
+            1.0,
+            1.6
+          ],
+          "alpha": 0.6,
+          "fade": 0.7,
+          "blend": 1
+        }
+      ]
+    },
+    {
+      "id": "deep-space",
+      "name": "Deep Space",
+      "about": "Black pixels of deep space break off behind you, each one holding tiny + stars",
+      "sheet": 4,
+      "emit": [
+        {
+          "rate": 40,
+          "at": [
+            0,
+            14,
+            4
+          ],
+          "spread": [
+            4.5,
+            9,
+            2.5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            2.5,
+            2,
+            2.5
+          ],
+          "drag": 1.2,
+          "gravity": -0.6,
+          "cells": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "size": [
+            4.4,
+            1.8
+          ],
+          "life": [
+            0.9,
+            1.7
+          ],
+          "fade": 0.25,
+          "blend": 1
+        },
+        {
+          "rate": 38,
+          "at": [
+            0,
+            14,
+            4
+          ],
+          "spread": [
+            5,
+            10,
+            3
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            4,
+            3,
+            4
+          ],
+          "drag": 1.0,
+          "cells": [
+            6,
+            7
+          ],
+          "size": [
+            1.8,
+            0.8
+          ],
+          "life": [
+            0.6,
+            1.3
+          ],
+          "fade": 0.3,
+          "blend": 1
+        },
+        {
+          "rate": 26,
+          "at": [
+            0,
+            13,
+            5
+          ],
+          "spread": [
+            5,
+            10,
+            3
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            2
+          ],
+          "cells": [
+            8,
+            9,
+            10,
+            11
+          ],
+          "size": [
+            2.6,
+            1.0
+          ],
+          "life": [
+            0.4,
+            1.0
+          ],
+          "jitter": {
+            "every": 0.15,
+            "x": 0
+          },
+          "flicker": 0.3,
+          "fade": 0.5,
+          "blend": 2
+        }
+      ]
+    },
+    {
+      "id": "event-horizon",
+      "name": "Event Horizon",
+      "about": "A tiny black hole follows your steps and swallows the pixels around it",
+      "sheet": 4,
+      "rig": true,
+      "head": {
+        "at": [
+          0,
+          12,
+          19
+        ],
+        "scale": 0.6,
+        "spin": 0,
+        "face": 0,
+        "sway": 20,
+        "bob": 0.8,
+        "glow": {
+          "cell": 0,
+          "size": 9.5,
+          "alpha": 1.0
+        }
+      },
+      "emit": [
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            8.82,
+            1.79,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            -37.0,
+            8.4,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            4.97,
+            7.5,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            -32.1,
+            -20.2,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            2,
+            4,
+            1
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            -1.79,
+            8.82,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            -8.4,
+            -37.0,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            -7.5,
+            4.97,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            20.2,
+            -32.1,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            2,
+            4,
+            1
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            -8.82,
+            -1.79,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            37.0,
+            -8.4,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            -4.97,
+            -7.5,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            32.1,
+            20.2,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            2,
+            4,
+            1
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            1.79,
+            -8.82,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            8.4,
+            37.0,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 13,
+          "at": [
+            7.5,
+            -4.97,
+            -18
+          ],
+          "spread": [
+            0.9,
+            0.9,
+            0.8
+          ],
+          "vel": [
+            -20.2,
+            32.1,
+            0
+          ],
+          "vary": [
+            2,
+            2,
+            0
+          ],
+          "cells": [
+            2,
+            4,
+            1
+          ],
+          "size": [
+            3.2,
+            0.4
+          ],
+          "life": [
+            0.24,
+            0.27
+          ],
+          "fade": 0.2,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 16,
+          "at": [
+            0,
+            0,
+            1
+          ],
+          "spread": [
+            2.5,
+            1.5,
+            1
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            6,
+            4,
+            5
+          ],
+          "drag": 1.5,
+          "cells": [
+            5,
+            6,
+            7
+          ],
+          "size": [
+            3.0,
+            1.2
+          ],
+          "life": [
+            0.4,
+            0.8
+          ],
+          "spin": [
+            -260,
+            260
+          ],
+          "turn": true,
+          "fade": 0.5,
+          "blend": 2
+        },
+        {
+          "from": "head",
+          "rate": 14,
+          "at": [
+            0,
+            0,
+            1.5
+          ],
+          "spread": [
+            2,
+            2,
+            1
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            3,
+            3,
+            3
+          ],
+          "drag": 1.2,
+          "cells": [
+            10,
+            11
+          ],
+          "size": [
+            3.4,
+            0.6
+          ],
+          "life": [
+            0.6,
+            1.1
+          ],
+          "spin": [
+            -90,
+            90
+          ],
+          "turn": true,
+          "fade": 0.3,
+          "blend": 1
+        },
+        {
+          "rate": 12,
+          "at": [
+            0,
+            12,
+            14
+          ],
+          "spread": [
+            8,
+            10,
+            8
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "cells": [
+            8,
+            9
+          ],
+          "size": [
+            1.6,
+            0.6
+          ],
+          "life": [
+            0.4,
+            0.9
+          ],
+          "jitter": {
+            "every": 0.14,
+            "x": 0
+          },
+          "flicker": 0.35,
+          "fade": 0.5,
+          "blend": 2
+        }
+      ]
+    },
+    {
+      "id": "supernova",
+      "name": "Supernova",
+      "about": "A gold shockwave bursts out of your steps every few strides, trailing star dust",
+      "sheet": 4,
+      "emit": [
+        {
+          "rate": 1.7,
+          "at": [
+            0,
+            14,
+            5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "cells": [
+            0
+          ],
+          "size": [
+            3,
+            34
+          ],
+          "life": [
+            0.55,
+            0.6
+          ],
+          "fade": 0.55,
+          "blend": 2
+        },
+        {
+          "rate": 1.7,
+          "at": [
+            0,
+            14,
+            5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "cells": [
+            1
+          ],
+          "size": [
+            2,
+            23
+          ],
+          "life": [
+            0.6,
+            0.7
+          ],
+          "turn": true,
+          "spin": [
+            -120,
+            120
+          ],
+          "fade": 0.5,
+          "blend": 2
+        },
+        {
+          "rate": 1.7,
+          "at": [
+            0,
+            14,
+            5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "cells": [
+            2
+          ],
+          "size": [
+            13,
+            3
+          ],
+          "life": [
+            0.2,
+            0.24
+          ],
+          "turn": true,
+          "fade": 0.6,
+          "blend": 2
+        },
+        {
+          "rate": 1.7,
+          "at": [
+            0,
+            14,
+            5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "cells": [
+            3
+          ],
+          "size": [
+            16,
+            26
+          ],
+          "life": [
+            0.35,
+            0.4
+          ],
+          "alpha": 0.55,
+          "fade": 0.9,
+          "blend": 2
+        },
+        {
+          "rate": 34,
+          "at": [
+            0,
+            14,
+            4
+          ],
+          "spread": [
+            5,
+            9,
+            2.5
+          ],
+          "vel": [
+            0,
+            -2,
+            0
+          ],
+          "vary": [
+            3,
+            2,
+            3
+          ],
+          "gravity": -2,
+          "drag": 1.0,
+          "cells": [
+            4,
+            5,
+            6,
+            7
+          ],
+          "size": [
+            5.0,
+            1.0
+          ],
+          "life": [
+            0.5,
+            1.1
+          ],
+          "jitter": {
+            "every": 0.12,
+            "x": 0
+          },
+          "flicker": 0.25,
+          "fade": 0.5,
+          "blend": 2
+        },
+        {
+          "rate": 12,
+          "at": [
+            0,
+            15,
+            5
+          ],
+          "spread": [
+            3,
+            6,
+            2
+          ],
+          "vel": [
+            0,
+            -4,
+            0
+          ],
+          "vary": [
+            8,
+            5,
+            6
+          ],
+          "gravity": 14,
+          "drag": 0.8,
+          "cells": [
+            8
+          ],
+          "size": [
+            3.6,
+            1.0
+          ],
+          "life": [
+            0.5,
+            0.9
+          ],
+          "fade": 0.5,
+          "blend": 2
+        }
+      ]
+    },
+    {
+      "id": "cherry-petals",
+      "name": "Cherry Petals",
+      "about": "Soft pink cherry blossom petals drift and twirl down behind you",
+      "sheet": 4,
+      "emit": [
+        {
+          "rate": 40,
+          "at": [
+            0,
+            8,
+            6
+          ],
+          "spread": [
+            7,
+            7,
+            4
+          ],
+          "vel": [
+            0,
+            2,
+            1.5
+          ],
+          "vary": [
+            4,
+            2,
+            3
+          ],
+          "gravity": 4.5,
+          "drag": 1.1,
+          "cells": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "size": [
+            6.4,
+            5.4
+          ],
+          "life": [
+            1.5,
+            2.3
+          ],
+          "spin": [
+            -170,
+            170
+          ],
+          "turn": true,
+          "wobble": 11,
+          "fade": 0.3,
+          "blend": 1
+        },
+        {
+          "rate": 6,
+          "at": [
+            0,
+            7,
+            6
+          ],
+          "spread": [
+            6,
+            6,
+            4
+          ],
+          "vel": [
+            0,
+            2,
+            1
+          ],
+          "vary": [
+            3,
+            1,
+            3
+          ],
+          "gravity": 4,
+          "drag": 1.1,
+          "cells": [
+            4,
+            5
+          ],
+          "size": [
+            7.6,
+            6.6
+          ],
+          "life": [
+            1.6,
+            2.4
+          ],
+          "spin": [
+            -70,
+            70
+          ],
+          "turn": true,
+          "wobble": 7,
+          "fade": 0.3,
+          "blend": 1
+        },
+        {
+          "rate": 13,
+          "at": [
+            0,
+            23.0,
+            2.5
+          ],
+          "spread": [
+            3.5,
+            0,
+            1.5
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            0,
+            0,
+            0
+          ],
+          "cells": [
+            0,
+            2,
+            3,
+            6
+          ],
+          "size": [
+            4.6,
+            4.2
+          ],
+          "life": [
+            0.9,
+            1.5
+          ],
+          "turn": true,
+          "fade": 0.5,
+          "blend": 1
+        },
+        {
+          "rate": 12,
+          "at": [
+            0,
+            12,
+            6
+          ],
+          "spread": [
+            6,
+            9,
+            4
+          ],
+          "vel": [
+            0,
+            0,
+            0
+          ],
+          "vary": [
+            1,
+            1,
+            1
+          ],
+          "cells": [
+            7
+          ],
+          "size": [
+            3.4,
+            0.8
+          ],
+          "life": [
+            0.4,
+            0.9
+          ],
+          "jitter": {
+            "every": 0.13,
+            "x": 0
+          },
+          "flicker": 0.3,
+          "fade": 0.5,
+          "blend": 2
+        }
+      ]
     }
   ],
   "pet": [
@@ -2799,6 +4144,500 @@
         "size": [
           1.0,
           1.5
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "baby-ender-dragon",
+      "name": "Baby Ender Dragon",
+      "about": "A tiny End dragon that flaps along beside you and puffs purple breath",
+      "rig": true,
+      "scale": 0.5,
+      "follow": {
+        "at": [
+          -18,
+          -6,
+          4
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -0.8,
+          -16
+        ],
+        "every": [
+          0.6,
+          1.5
+        ],
+        "burst": 2,
+        "rise": 1.5,
+        "life": [
+          0.7,
+          1.1
+        ],
+        "size": [
+          0.5,
+          1.3
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "baby-pig",
+      "name": "Baby Pig",
+      "about": "A bouncy little piglet that trots through the air beside you, sniffing and wiggling its curly tail",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -7,
+          -6
+        ],
+        "every": [
+          2.2,
+          4.0
+        ],
+        "burst": 1,
+        "rise": 4,
+        "life": [
+          1.2,
+          1.8
+        ],
+        "size": [
+          1.4,
+          2.2
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "pixel-ghost",
+      "name": "Pixel Ghost",
+      "about": "A tiny ghost exactly one pixel thick that floats by your shoulder, twirls, and says boo",
+      "rig": true,
+      "scale": 0.6,
+      "follow": {
+        "at": [
+          -17,
+          -6,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          6,
+          1.5
+        ],
+        "every": [
+          0.3,
+          0.7
+        ],
+        "burst": 1,
+        "rise": 1.2,
+        "life": [
+          0.9,
+          1.5
+        ],
+        "size": [
+          1.4,
+          0.3
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "astronaut-slime",
+      "name": "Astronaut Slime",
+      "about": "A wobbly water slime in a space helmet that plays with the little stars circling its head",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -14,
+          0
+        ],
+        "every": [
+          0.8,
+          1.8
+        ],
+        "burst": 2,
+        "rise": 2.5,
+        "life": [
+          0.8,
+          1.3
+        ],
+        "size": [
+          1.2,
+          0.6
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "allay-star",
+      "name": "Allay with a Star",
+      "about": "A little allay that juggles its gold star, tossing it about and catching it without even looking",
+      "rig": true,
+      "scale": 0.6,
+      "follow": {
+        "at": [
+          -17,
+          -6,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -6,
+          0
+        ],
+        "every": [
+          1.4,
+          3.0
+        ],
+        "burst": 1,
+        "rise": 3,
+        "life": [
+          1.2,
+          1.8
+        ],
+        "size": [
+          1.6,
+          0.4
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "baby-frog",
+      "name": "Baby Frog",
+      "about": "A chubby little frog that summons a lily pad to sit on, then nods off with Zzz's floating up",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -4,
+          -2
+        ],
+        "every": [
+          1.2,
+          2.6
+        ],
+        "burst": 1,
+        "rise": 2.0,
+        "life": [
+          1.6,
+          2.4
+        ],
+        "size": [
+          0.9,
+          0.5
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "baby-fox",
+      "name": "Baby Fox",
+      "about": "A fluffy baby fox that gets the zoomies, pounces on sweet berries and munches them happily",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -4,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -10,
+          -6
+        ],
+        "every": [
+          3.0,
+          5.0
+        ],
+        "burst": 1,
+        "rise": 3,
+        "life": [
+          0.8,
+          1.2
+        ],
+        "size": [
+          1.2,
+          0.4
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "baby-panda",
+      "name": "Baby Panda",
+      "about": "A round baby panda that waddles, builds up to a big sneeze and rolls onto its back with its paws in the air",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -2,
+          -6
+        ],
+        "every": [
+          2.5,
+          4.5
+        ],
+        "burst": 1,
+        "rise": 2.0,
+        "life": [
+          0.8,
+          1.2
+        ],
+        "size": [
+          1.4,
+          0.6
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "crowned-bee",
+      "name": "Crowned Bee",
+      "about": "A chubby little bee in a tiny gold crown that buzzes laps round your head and drips honey when you stand still",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -2,
+          1
+        ],
+        "every": [
+          1.2,
+          2.6
+        ],
+        "burst": 2,
+        "rise": 1.5,
+        "life": [
+          0.7,
+          1.1
+        ],
+        "size": [
+          0.8,
+          0.3
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "mini-black-hole",
+      "name": "Mini Black Hole",
+      "about": "A tiny black hole with googly eyes and a glowing ring that slurps up passing star specks, then burps",
+      "rig": true,
+      "scale": 0.5,
+      "follow": {
+        "at": [
+          -18,
+          -6,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -3,
+          0
+        ],
+        "every": [
+          0.6,
+          1.4
+        ],
+        "burst": 1,
+        "rise": 1.0,
+        "life": [
+          0.8,
+          1.4
+        ],
+        "size": [
+          0.8,
+          0.3
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "sniffer-pup",
+      "name": "Sniffer Pup",
+      "about": "A baby sniffer with a mossy back that sniffs about, digs with its snout and proudly shows you the flower it found",
+      "rig": true,
+      "scale": 0.5,
+      "follow": {
+        "at": [
+          -17,
+          -4,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -6,
+          -4
+        ],
+        "every": [
+          2.5,
+          4.5
+        ],
+        "burst": 1,
+        "rise": 2.5,
+        "life": [
+          1.0,
+          1.5
+        ],
+        "size": [
+          1.0,
+          0.4
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "blue-axolotl",
+      "name": "Blue Axolotl",
+      "about": "A smiley baby blue axolotl that swims through the air, waves hello and does barrel rolls",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -5,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          0,
+          -2,
+          -8
+        ],
+        "every": [
+          0.9,
+          2.0
+        ],
+        "burst": 2,
+        "rise": 6,
+        "life": [
+          1.2,
+          2.0
+        ],
+        "size": [
+          0.9,
+          1.2
+        ],
+        "cell": 15,
+        "sheet": 4
+      }
+    },
+    {
+      "id": "sleepy-cat",
+      "name": "Sleepy Cat",
+      "about": "A grey tabby kitten that curls up and naps when you stand still, then wakes for a big yawn and a long stretch",
+      "rig": true,
+      "scale": 0.55,
+      "follow": {
+        "at": [
+          -17,
+          -4,
+          3
+        ],
+        "turn": -20
+      },
+      "bubbles": {
+        "at": [
+          -1,
+          -9,
+          -2
+        ],
+        "every": [
+          3.0,
+          5.5
+        ],
+        "burst": 1,
+        "rise": 2.0,
+        "life": [
+          1.4,
+          2.0
+        ],
+        "size": [
+          0.9,
+          0.3
         ],
         "cell": 15,
         "sheet": 4

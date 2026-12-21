@@ -32,7 +32,7 @@ fn put_client(id: &str) -> Result<(), String> {
 
 /// The Minecraft versions the Anti-Horizon client jar has a build for (one jar holds them all).
 fn client_supports(mc: &str) -> bool {
-    mc == "1.21.11" || ["26.1", "26.2", "26.3"].iter().any(|v| mc == *v || mc.starts_with(&format!("{v}.")))
+    ["1.21.9", "1.21.10", "1.21.11"].contains(&mc) || ["26.1", "26.2", "26.3"].iter().any(|v| mc == *v || mc.starts_with(&format!("{v}.")))
 }
 
 /// A new instance comes with the Anti-Horizon client already in its mods, when it's Fabric on a version the client
@@ -43,7 +43,7 @@ pub fn preinstall(inst: &Instance) {
     }
 }
 
-/// Before a Fabric instance of a supported version (1.21.11, 26.1 to 26.3) starts: it gets the Anti-Horizon client (and the Fabric API the client needs), and
+/// Before a Fabric instance of a supported version (1.21.9 to 1.21.11, 26.1 to 26.3) starts: it gets the Anti-Horizon client (and the Fabric API the client needs), and
 /// an older client is swapped for the one in this launcher, so a launcher update also updates the client. With
 /// "client in every instance" off in Settings, only instances made from a preset get it. A client the player switched
 /// off is left alone; an old copy put in by hand is switched off and replaced (development runs use dev instances).

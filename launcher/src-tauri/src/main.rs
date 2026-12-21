@@ -86,6 +86,7 @@ fn main() {
             friends::friend_remove,
             mc::open_instance_folder,
             console::get_game_log,
+            console::console_window,
             clips::clip,
             cosmetics::cosmetics_get,
             cosmetics::cosmetics_set,
@@ -175,6 +176,17 @@ fn main() {
             stardust::stardust_claim,
             stardust::store_open,
         ])
+        // Console windows belong to the launcher: when its window goes, they go too, so the launcher quits as before.
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                for (label, other) in window.app_handle().webview_windows() {
+                    if label.starts_with("console-") {
+                        let _ = other.destroy();
+                    }
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("the launcher could not start");
 }

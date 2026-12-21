@@ -376,11 +376,11 @@ const byLastPlayed = () => [...state.instances].sort((a, b) => (b.last_played ||
 
 // Minecraft's own picture for each update: `<name>.webp` stands behind Play, `<name>-card.webp` is the cover here. The spot
 // is the part of the picture that has to stay in view when the window is a different shape.
-const ART = { "1.21.11": "62% 40%", "26.1": "62% 50%", "26.2": "74% 60%", "26.3": "88% 70%", "26.4": "42% 45%" };
+const ART = { "1.21.9": "55% 55%", "1.21.10": "48% 55%", "1.21.11": "62% 40%", "26.1": "62% 50%", "26.2": "74% 60%", "26.3": "88% 70%", "26.4": "42% 45%" };
 
 /** Which of those pictures a version gets, or "" when there's none for it. Snapshots take their update's. */
 function artOf(version) {
-  const name = /^1\.21\.11(?!\d)/.test(version) ? "1.21.11" : /^\d\d\.\d+/.exec(version)?.[0];
+  const name = /^1\.21\.(?:9|10|11)(?!\d)/.exec(version)?.[0] || /^\d\d\.\d+/.exec(version)?.[0];
   return name in ART ? name : "";
 }
 
@@ -480,7 +480,7 @@ async function play(id, quick) {
   state.busy.set(id, { id, stage: "Getting ready", done: 0, total: 0 });
   renderPlay();
   status();
-  if (remember("console") !== "off") openConsole(id, true);
+  if (remember("console") !== "off") openConsole(id);
   try {
     await invoke("launch_instance", { id, quick: quick || null });
   } catch (err) {
@@ -2757,7 +2757,7 @@ function findRun(i) {
   const it = find.shown[i];
   if (!it) return;
   $("#dlg-find").close();
-  for (const d of $$("dialog[open]")) if (d.id !== "dlg-console") d.close();
+  for (const d of $$("dialog[open]")) d.close();
   it.run();
 }
 
@@ -3138,128 +3138,15 @@ listen("game", async ({ payload }) => {
     loadPictures();
   }
   if (!payload.running && payload.code && !payload.forced) explainCrash(payload.id, payload.code);
-  if (consoleView.id === payload.id) consoleHead();
 });
 
 // ---------------------------------------------------------------- the console
 
-// What each game printed, kept here as it arrives so the console opens instantly. The launcher keeps the same lines,
-// so a console opened later (or after a reload) fetches them once.
-const KEEP_LINES = 5000;
-const logs = new Map();
-const consoleView = { id: null, filter: "all", query: "" };
-
-function levelOf(line) {
-  if (/\/(ERROR|FATAL)\]|^\s+at |^Caused by:|^[\w.$]+(Exception|Error)\b|BUILD FAILED|^FAILURE:|^> Task .*FAILED/.test(line)) return "error";
-  if (/\/WARN\]|^warning:/i.test(line)) return "warn";
-  if (/^\[[\d:]+\] \[Launcher\] /.test(line)) return "launcher";
-  if (/^> Task |^> Configure|^BUILD SUCCESSFUL|actionable task/.test(line)) return "quiet";
-  return "";
-}
-
-function shows(line) {
-  const level = levelOf(line);
-  if (consoleView.filter === "error" && level !== "error") return false;
-  if (consoleView.filter === "warn" && level !== "error" && level !== "warn") return false;
-  return !consoleView.query || line.toLowerCase().includes(consoleView.query);
-}
-
-function lineEl(line) {
-  const level = levelOf(line);
-  return h("div", level ? { class: `ln-${level}` } : {}, line);
-}
-
-function consoleHead() {
-  const inst = state.instances.find((i) => i.id === consoleView.id);
-  $("#console-of").textContent = inst ? inst.name : "";
-  const busy = state.busy.get(consoleView.id);
-  const el = $("#console-state");
-  el.className = inst?.running ? "live" : busy ? "live live-gold" : "live live-off";
-  el.replaceChildren(...(inst?.running || busy ? [h("span", { class: "dot" })] : []), inst?.running ? "Running" : busy ? busy.stage : "Not running");
-}
-
-function renderConsole() {
-  const box = $("#console-lines");
-  const lines = (logs.get(consoleView.id) || []).filter(shows);
-  if (!lines.length) {
-    const any = (logs.get(consoleView.id) || []).length;
-    box.replaceChildren(h("div", { class: "console-empty" }, any ? "Nothing matches." : "Nothing yet. Press Play and the game's output shows up here as it happens."));
-  } else {
-    box.replaceChildren(...lines.map(lineEl));
-  }
-  box.scrollTop = box.scrollHeight;
-  $("#console-latest").hidden = true;
-}
-
-async function openConsole(id, starting) {
-  consoleView.id = id;
-  if (!starting && !logs.has(id)) {
-    try {
-      logs.set(id, await invoke("get_game_log", { id }));
-    } catch {
-      logs.set(id, []);
-    }
-  }
-  if (starting) logs.set(id, []);
-  consoleHead();
-  renderConsole();
-  const dialog = $("#dlg-console");
-  if (!dialog.open) dialog.showModal();
-}
-
-listen("game-log", ({ payload }) => {
-  const list = payload.reset ? [] : logs.get(payload.id) || [];
-  list.push(...payload.lines);
-  if (list.length > KEEP_LINES) list.splice(0, list.length - KEEP_LINES);
-  logs.set(payload.id, list);
-  if (consoleView.id !== payload.id || !$("#dlg-console").open) return;
-  if (payload.reset) return renderConsole();
-  const box = $("#console-lines");
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  const fresh = payload.lines.filter(shows);
-  if (!fresh.length) return;
-  box.querySelector(".console-empty")?.remove();
-  box.append(...fresh.map(lineEl));
-  while (box.childElementCount > KEEP_LINES) box.firstElementChild.remove();
-  if (atBottom) box.scrollTop = box.scrollHeight;
-  else $("#console-latest").hidden = false;
-  consoleHead();
-});
-
-function wireConsole() {
-  const box = $("#console-lines");
-  box.addEventListener("scroll", () => {
-    if (box.scrollHeight - box.scrollTop - box.clientHeight < 40) $("#console-latest").hidden = true;
-  });
-  $("#console-latest").addEventListener("click", () => {
-    box.scrollTop = box.scrollHeight;
-    $("#console-latest").hidden = true;
-  });
-  $("#console-filter").addEventListener("click", (ev) => {
-    const b = ev.target.closest("button");
-    if (!b) return;
-    pressed("#console-filter", b);
-    consoleView.filter = b.dataset.f;
-    renderConsole();
-  });
-  let timer;
-  $("#console-search").addEventListener("input", (ev) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      consoleView.query = ev.target.value.trim().toLowerCase();
-      renderConsole();
-    }, 120);
-  });
-  $("#console-copy").addEventListener("click", async () => {
-    const lines = (logs.get(consoleView.id) || []).filter(shows);
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      toast(`Copied ${lines.length.toLocaleString()} ${lines.length === 1 ? "line" : "lines"}.`);
-    } catch (err) {
-      fail(err);
-    }
-  });
-  $("#console-folder").addEventListener("click", () => openFolder(consoleView.id, "logs"));
+// Each game's console is a window of its own (console.html), so it can sit beside the game or on another screen.
+// Asking again brings the open one forward.
+function openConsole(id) {
+  const inst = state.instances.find((i) => i.id === id);
+  invoke("console_window", { id, name: inst?.name || "" }).catch(fail);
 }
 
 // ---------------------------------------------------------------- the opening
@@ -3292,7 +3179,6 @@ async function init() {
   document.body.dataset.view = "play";
   wire();
   measureDeck();
-  wireConsole();
   await startWelcome();
   listen("keep", ({ payload }) => wlProgress(payload));
   setInterval(() => { if (!document.hidden) keepSoon(); }, 10 * 60_000);
