@@ -6,6 +6,7 @@
 
 mod auth;
 mod backups;
+mod clientupdate;
 mod clips;
 mod console;
 mod content;

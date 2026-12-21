@@ -3616,7 +3616,6 @@ const COS_ABOUT = {
 /** Whether this account may wear it: a gift only if it was given to this account; others if free or owned. */
 function cosWearable(kind, id) {
   if (!id) return true;
-  if (kind === "trail" || kind === "pet") return true; // free for everyone
   if (kind === "cape" && !cos.catalog?.cape.find((c) => c.id === id)?.gift) return true;
   if (cos.owned.some((o) => o.slot === kind && o.id === id)) return true;
   return cos.store?.items?.[kind]?.find((x) => x.id === id)?.status === "free";
@@ -3807,7 +3806,7 @@ function drawWorn() {
   const changed = skinChanged() || capeChanged() || lookChanged();
   const busy = cos.busy || skin.busy;
   // Something picked that this account doesn't own yet: it can be tried on here, and bought in the store.
-  const locked = ["wings", "head"].map((k) => [k, cos.look[k]]).filter(([k, id]) => id && !cosWearable(k, id))
+  const locked = ["wings", "head", "trail", "pet"].map((k) => [k, cos.look[k]]).filter(([k, id]) => id && !cosWearable(k, id))
     .map(([k, id]) => ({ item: `${k}-${id}`, day: cos.store?.items?.[k]?.find((x) => x.id === id && x.status === "reward")?.day }));
   const forSale = locked.find((x) => !x.day);
   const on = [skin.picked, !cos.look.cape && mcCape() ? capeName(mcCape()) : "", ...["cape", "wings", "head", "trail", "pet"].map((k) => cos.catalog?.[k]?.find((c) => c.id === cos.look[k])?.name)].filter(Boolean);

@@ -250,6 +250,25 @@ pub(crate) async fn call(method: reqwest::Method, path: &str, body: Option<Value
     Err("The Anti Horizon service didn't accept the sign-in.".into())
 }
 
+/// A file from the service as the selected account (the client mod's jar), signing in again once if needed.
+pub(crate) async fn fetch_bytes(path: &str) -> Result<Vec<u8>, String> {
+    let account = crate::auth::account_for_launch().await?;
+    for attempt in 0..2 {
+        let t = token(&account, attempt == 1).await.map_err(|f| match f {
+            Fail::Offline(m) | Fail::Refused(m) => m,
+        })?;
+        let res = client().get(format!("{}{path}", service())).bearer_auth(&t).send().await.map_err(e)?;
+        if res.status().as_u16() == 401 && attempt == 0 {
+            continue;
+        }
+        if !res.status().is_success() {
+            return Err(format!("The Anti Horizon service said no (HTTP {}).", res.status().as_u16()));
+        }
+        return res.bytes().await.map(|b| b.to_vec()).map_err(e);
+    }
+    Err("The Anti Horizon service didn't accept the sign-in.".into())
+}
+
 /// Hands the client mod a service token for this account (~/.anti-horizon/service.json), so its Presets tab can
 /// change your cosmetics and it can tell friends which server you're on. The token can do nothing else. Quietly
 /// does nothing when the service can't be reached.

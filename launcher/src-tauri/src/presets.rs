@@ -12,10 +12,15 @@ const CLIENT_JAR: &[u8] = include_bytes!("../presets/anti-horizon-client.jar");
 const CLIENT_FILE: &str = "anti-horizon-client.jar";
 const CLIENT_VERSION: &str = "0.1.0";
 
-fn put_client(id: &str) -> Result<(), String> {
+/// The client this launcher puts in instances: a newer signed one from the service (clientupdate.rs), else its own.
+fn client_jar() -> std::borrow::Cow<'static, [u8]> {
+    crate::clientupdate::best(CLIENT_JAR)
+}
+
+fn put_client(id: &str, jar: &[u8]) -> Result<(), String> {
     let dir = game_dir(id)?.join("mods");
     std::fs::create_dir_all(&dir).map_err(e)?;
-    std::fs::write(dir.join(CLIENT_FILE), CLIENT_JAR).map_err(e)?;
+    std::fs::write(dir.join(CLIENT_FILE), jar).map_err(e)?;
     let mut ledger = load_ledger(id);
     ledger.insert(
         CLIENT_FILE.to_string(),
@@ -39,12 +44,13 @@ fn client_supports(mc: &str) -> bool {
 /// supports (and "client in every instance" is on). Fabric API, which the client needs, is added at its first Play.
 pub fn preinstall(inst: &Instance) {
     if inst.loader == "fabric" && client_supports(&inst.version) && inst.dev.is_empty() && crate::store::load_settings().client_everywhere {
-        let _ = put_client(&inst.id);
+        let _ = put_client(&inst.id, &client_jar());
     }
 }
 
 /// Before a Fabric instance of a supported version (1.21.9 to 1.21.11, 26.1 to 26.3) starts: it gets the Anti-Horizon client (and the Fabric API the client needs), and
-/// an older client is swapped for the one in this launcher, so a launcher update also updates the client. With
+/// an older client is swapped for the newest one: from the service when it has a newer signed one (asked for here,
+/// before each Play), else the one in this launcher, so a launcher update also updates the client. With
 /// "client in every instance" off in Settings, only instances made from a preset get it. A client the player switched
 /// off is left alone; an old copy put in by hand is switched off and replaced (development runs use dev instances).
 pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everywhere: bool) {
@@ -78,10 +84,14 @@ pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everyw
             return; // offline: the game still starts, just without the client this time
         }
     }
+    let id = inst.id.clone();
+    let check = crate::clientupdate::refresh(CLIENT_JAR, || progress(app, &id, "Updating the Anti Horizon client", 0, 0));
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(40), check).await;
+    let jar = client_jar();
     match std::fs::read(mods.join(CLIENT_FILE)) {
-        Ok(have) if have == CLIENT_JAR => {}
+        Ok(have) if have[..] == jar[..] => {}
         _ => {
-            let _ = put_client(&inst.id);
+            let _ = put_client(&inst.id, &jar);
         }
     }
 }

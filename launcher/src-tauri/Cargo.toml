@@ -1,6 +1,6 @@
 [package]
 name = "anti-horizon-launcher"
-version = "0.7.5"
+version = "0.8.0"
 description = "Anti-Horizon Launcher: a fast Minecraft launcher with Modrinth and CurseForge mods"
 edition = "2021"
 
@@ -22,6 +22,8 @@ ring = "0.17"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Signed launcher updates: downloads the new NSIS setup and runs it in passive mode.
 tauri-plugin-updater = "2"
+# Checks client updates from the service with the same key (src/clientupdate.rs).
+minisign-verify = "0.3"
 
 # Secure connections through the system's own TLS where it has one built in: SChannel and the certificate store on
 # Windows, Secure Transport and the Keychain's certificates on a Mac. Linux has no single TLS library every

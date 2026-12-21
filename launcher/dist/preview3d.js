@@ -247,8 +247,10 @@ const Preview3D = (() => {
     sb.quad(m, [5, 0, 0], [5, 0, -1], [5, 16, -1], [5, 16, 0], ...r(11, 1, 1, 16), [1, 0, 0]);
     sb.quad(m, [-5, 0, 0], [5, 0, 0], [5, 0, -1], [-5, 0, -1], ...r(1, 0, 10, 1), [0, -1, 0]);
     sb.quad(m, [-5, 16, -1], [5, 16, -1], [5, 16, 0], [-5, 16, 0], ...r(11, 0, 10, 1), [0, 1, 0]);
+    // Its picture at full brightness, as in the game: a black face (it hides the inside), then the picture added as light.
     const [x0, y0, x1, y1] = crop;
-    batches.get(face, 0).quad(m, [-5, 0, -1], [5, 0, -1], [5, 16, -1], [-5, 16, -1], [x0, y0], [x1, y0], [x1, y1], [x0, y1], [0, 0, -1]);
+    batches.get(face, 0).quad(m, [-5, 0, -1], [5, 0, -1], [5, 16, -1], [-5, 16, -1], [x0, y0], [x1, y0], [x1, y1], [x0, y1], [0, 0, -1], 0);
+    batches.get(face, 2).quad(m, [-5, 0, -1.02], [5, 0, -1.02], [5, 16, -1.02], [-5, 16, -1.02], [x0, y0], [x1, y0], [x1, y1], [x0, y1], [0, 0, -1]);
   }
 
   // Jointed pixel wings, as the client mod draws them (CosmeticsLayer.java): shoulder, forearm and hand.
