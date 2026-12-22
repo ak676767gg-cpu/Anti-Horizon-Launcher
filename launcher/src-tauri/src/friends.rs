@@ -23,10 +23,63 @@ pub async fn friend_add(name: String) -> Result<Value, String> {
 /// Removes a friend, takes back a request, or turns one down.
 #[tauri::command]
 pub async fn friend_remove(uuid: String) -> Result<Value, String> {
+    call(Method::DELETE, &format!("/v1/friends/{}", player(&uuid)?), None).await
+}
+
+fn player(uuid: &str) -> Result<String, String> {
     if uuid.len() != 32 || !uuid.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("That isn't a player ID.".into());
     }
-    call(Method::DELETE, &format!("/v1/friends/{}", uuid.to_lowercase()), None).await
+    Ok(uuid.to_lowercase())
+}
+
+// Messages with friends: the same conversations as the game's Friends page, through the same service.
+
+/// Who wrote last, what's unread, and whether messages are off or stopped by our team.
+#[tauri::command]
+pub async fn chat_get() -> Result<Value, String> {
+    call(Method::GET, "/v1/chat", None).await
+}
+
+/// One conversation, 50 messages at a time: the newest, or the ones before a message.
+#[tauri::command]
+pub async fn chat_history(uuid: String, before: Option<u64>) -> Result<Value, String> {
+    let id = player(&uuid)?;
+    let path = match before {
+        Some(b) => format!("/v1/chat/{id}?before={b}"),
+        None => format!("/v1/chat/{id}"),
+    };
+    call(Method::GET, &path, None).await
+}
+
+/// Writes to a friend. The token makes sending again after a lost answer safe: the service keeps one copy.
+#[tauri::command]
+pub async fn chat_send(uuid: String, text: String, token: String) -> Result<Value, String> {
+    let id = player(&uuid)?;
+    call(Method::POST, &format!("/v1/chat/{id}"), Some(json!({ "text": text, "token": token }))).await
+}
+
+#[tauri::command]
+pub async fn chat_seen(uuid: String, upto: u64) -> Result<Value, String> {
+    let id = player(&uuid)?;
+    call(Method::POST, &format!("/v1/chat/{id}/seen"), Some(json!({ "upto": upto }))).await
+}
+
+#[tauri::command]
+pub async fn chat_off(off: bool) -> Result<Value, String> {
+    call(Method::PUT, "/v1/chat", Some(json!({ "off": off }))).await
+}
+
+/// Blocks a player: no longer friends, and nothing of theirs reaches you.
+#[tauri::command]
+pub async fn chat_block(uuid: String) -> Result<Value, String> {
+    call(Method::POST, "/v1/blocks", Some(json!({ "uuid": player(&uuid)? }))).await
+}
+
+/// Tells our team about a player, with the last 30 messages between you, and blocks them too if asked.
+#[tauri::command]
+pub async fn chat_report(uuid: String, reason: String, block: bool) -> Result<Value, String> {
+    call(Method::POST, "/v1/reports", Some(json!({ "uuid": player(&uuid)?, "reason": reason, "block": block }))).await
 }
 
 /// A game started: friends see you're playing (the client mod adds which server, once you join one).

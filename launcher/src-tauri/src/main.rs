@@ -41,6 +41,7 @@ mod store;
 mod tray;
 mod tweaks;
 mod update;
+mod voice;
 
 fn main() {
     // What's playing on Windows, for the client's Now Playing (only works while the game asks for it).
@@ -49,6 +50,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             use tauri::Manager;
+            voice::watch(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 platform::taskbar_icon(&window);
             }
@@ -85,6 +87,13 @@ fn main() {
             friends::friends_get,
             friends::friend_add,
             friends::friend_remove,
+            friends::chat_get,
+            friends::chat_history,
+            friends::chat_send,
+            friends::chat_seen,
+            friends::chat_off,
+            friends::chat_block,
+            friends::chat_report,
             mc::open_instance_folder,
             console::get_game_log,
             console::console_window,
@@ -171,6 +180,8 @@ fn main() {
             party::party_remove,
             party::party_answer,
             party::party_leave,
+            voice::voice_get,
+            voice::voice_do,
             party::party_ready,
             party::party_start,
             stardust::stardust_get,

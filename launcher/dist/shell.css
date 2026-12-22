@@ -9,6 +9,9 @@
 /* A thin streak, brightest at the front. Its front end is the point that gets moved around. */
 .meteor{position:absolute;top:0;right:100%;width:min(32vw,440px);height:3px;background:linear-gradient(90deg,transparent,rgba(168,194,255,.34) 46%,#fff 97%);clip-path:polygon(0 50%,99% 0,100% 50%,99% 100%);transform-origin:100% 50%;opacity:0}
 .art,.art-fade,.art-in,.art-in img,.art-shade{position:absolute;inset:0}
+/* The Christmas theme's snow: over the stars and the picture, under the character and the pages. */
+.snow{position:absolute;inset:0;z-index:1;width:100%;height:100%;pointer-events:none}
+.art{z-index:0}.you{z-index:2}
 .art{transition:opacity .4s ease}
 .art.none,.in-room .art{opacity:0}
 .art-in{transform-origin:0 50%;will-change:transform}
@@ -93,10 +96,11 @@ main{position:fixed;inset:0;z-index:1;overflow:hidden}
 .btn-play{position:relative;gap:12px;height:66px;padding:0 36px 4px 28px;overflow:hidden;font-size:24px}
 .btn-play>*{position:relative}
 .btn-play .i{width:20px;height:20px}
-.btn-play .fill{position:absolute;inset:0;background:rgba(242,197,114,.4);transform:scaleX(0);transform-origin:0 50%;transition:transform .3s ease}
+.btn-play .fill{position:absolute;inset:0;background:rgba(var(--gold-rgb),.4);transform:scaleX(0);transform-origin:0 50%;transition:transform .3s ease}
 .btn-play:enabled .fill{display:none}
 .btn-pick{width:50px;height:66px;padding:0 0 4px}
 .btn-gold.btn-play:disabled{background:#4a3f2a;box-shadow:inset 0 -4px 0 rgba(0,0,0,.34);color:var(--bone)}
+[data-theme="christmas"] .btn-gold.btn-play:disabled{background:#4c2522}
 .btn-play.btn-running{background:var(--block);color:var(--mint)}
 .slots{display:flex;gap:6px}
 .slot{display:grid;align-content:center;justify-items:center;gap:7px;width:74px;height:66px;padding:0 0 4px;border:0;background:var(--block);box-shadow:var(--lip);color:var(--bone);font:500 12.5px/1 var(--sans);transition:background .14s,box-shadow .1s,transform .1s}
@@ -140,6 +144,43 @@ dialog.fr-drawer::backdrop{background:rgba(0,0,0,.45)}
 .fr-drawer .fr-foot{display:grid;gap:8px;padding-top:14px;border-top:1px solid var(--line)}
 .fr-drawer .fr-foot label{font-size:13.5px;font-weight:500}
 .fr-drawer .fr-hint{margin:0}
+/* A friend who wrote: their line turns gold until it's read, the same as the gold Chat button beside it. */
+.fr-drawer .fr-line.has-new small{color:var(--gold)}
+
+/* A conversation takes the drawer's full height, so the newest message sits just above the box you write in. Theirs
+   are filled blocks on the left, yours are outlined on the right: the side says who, without another colour. */
+dialog.fr-drawer.talking{height:calc(100vh - var(--bar) - var(--foot))}
+.fr-talk{display:flex;flex:1;flex-direction:column;gap:12px;min-height:0}
+.fr-talk-bar{display:flex;gap:8px}
+.fr-talk-bar #fr-back{display:inline-flex;align-items:center;gap:6px;margin-right:auto}
+.fr-msgs{display:flex;flex:1;flex-direction:column;gap:6px;min-height:0;margin:0 -6px;padding:4px 6px;overflow-y:auto}
+.fr-msgs:focus-visible{outline-offset:-2px}
+.fr-msg{display:grid;gap:3px;max-width:84%;align-self:flex-start;padding:7px 10px 6px;background:var(--block)}
+.fr-msg.mine{align-self:flex-end;background:none;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}
+.fr-msg p{font-size:13.5px;line-height:1.4;overflow-wrap:anywhere;user-select:text;cursor:text}
+.fr-msg small{color:var(--mute);font-size:11.5px}
+.fr-msg.mine small{text-align:right}
+.fr-msg.failed{box-shadow:inset 0 0 0 1px rgba(227,160,139,.55)}
+.fr-msg.failed small{color:var(--coral)}
+.fr-msg .btn-text{font-size:11.5px}
+.fr-day{margin:10px 0 2px;color:var(--mute);font-size:12px;text-align:center}
+.fr-older{display:grid;justify-items:center;gap:6px;padding:4px 0}
+.fr-older small{color:var(--coral);font-size:12px;text-align:center}
+.fr-talk-note{display:grid;justify-items:center;gap:6px;margin:auto 0;padding:0 12px;text-align:center}
+.fr-talk-note strong{font-size:14px;font-weight:500}
+.fr-talk-note p{color:var(--soft);font-size:12.5px}
+.fr-say-box{display:grid;gap:8px;padding-top:14px;border-top:1px solid var(--line)}
+.fr-say-box label{font-size:13.5px;font-weight:500}
+.fr-say-stop{display:grid;justify-items:start;gap:8px;padding-top:14px;border-top:1px solid var(--line);color:var(--soft);font-size:12.5px}
+.fr-report{display:grid;flex:1;align-content:start;gap:14px}
+.fr-report fieldset{display:grid;gap:10px;min-width:0;margin:0;padding:0;border:0}
+.fr-report legend{margin-bottom:4px;padding:0;font-size:15px;font-weight:500}
+.fr-reasons{display:grid;gap:4px}
+.fr-reasons .check-line{min-height:32px}
+.fr-report input[type=radio],.fr-report input[type=checkbox]{flex:none;width:16px;height:16px;margin:0;accent-color:var(--gold);cursor:pointer}
+.fr-report .check-line{color:var(--bone);cursor:pointer}
+.fr-report-acts{display:flex;gap:8px}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 /* Versions: one card each, all the same size, so a long list stays easy to run down. The one on Play comes first, in gold. */
 .tiles{display:grid;flex:1;grid-template-columns:repeat(auto-fill,minmax(256px,1fr));align-content:start;gap:16px;min-height:0;margin:0 calc(var(--pad) * -1);padding:4px calc(var(--pad) - 10px) 40px var(--pad);overflow-y:scroll}
@@ -390,3 +431,7 @@ select{-webkit-appearance:none;appearance:none;padding-right:32px!important;back
 @media (max-width:1100px){.brand{font-size:18px}.nav-item{padding:0 13px}.go{gap:12px}.btn-play{padding:0 26px 4px 20px}.slots{gap:4px}.slot{width:66px}}
 @media (max-height:700px){.wl-row{min-height:58px}.wl-pic{width:78px;height:44px}.wl-row{grid-template-columns:20px 78px minmax(0,1fr) auto}.wl-step{gap:11px}}
 @media (prefers-reduced-motion:reduce){.opening{display:none}.wl-step,.arriving *{animation:none!important}}
+
+/* A sale's old price, crossed out before the new one in the Wardrobe's lock tag. */
+.cos-was{margin-right:4px;color:var(--mute);font-weight:500}
+.sd-fest{color:var(--bone);font-weight:600}

@@ -35,9 +35,57 @@ fn put_client(id: &str, jar: &[u8]) -> Result<(), String> {
     write_json(&ledger_path(id)?, &ledger)
 }
 
-/// The Minecraft versions the Anti-Horizon client jar has a build for (one jar holds them all).
+/// Whether the client this launcher would put in has a build for this Minecraft version. The jar says so itself: the
+/// "minecraft" ranges in its fabric.mod.json (">=1.21.7 <1.22" and the like), so a client from the service that adds a
+/// version brings it here with no launcher release. Releases only: snapshots and pre-releases never get the client.
 fn client_supports(mc: &str) -> bool {
-    ["1.21.9", "1.21.10", "1.21.11"].contains(&mc) || ["26.1", "26.2", "26.3"].iter().any(|v| mc == *v || mc.starts_with(&format!("{v}.")))
+    supported_by(&client_jar(), mc)
+}
+
+fn supported_by(jar: &[u8], mc: &str) -> bool {
+    let Some(v) = release(mc) else { return false };
+    let ranges = minecraft_ranges(jar);
+    if ranges.is_empty() {
+        // A jar that doesn't say (it always does): the versions the client had when this launcher was made.
+        return ["1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11"].contains(&mc)
+            || ["26.1", "26.2", "26.3", "26.4"].iter().any(|r| mc == *r || mc.starts_with(&format!("{r}.")));
+    }
+    ranges.iter().any(|r| r.split_whitespace().all(|p| satisfies(&v, p)))
+}
+
+/// "26.4.1" as [26, 4, 1]; None for anything that isn't a plain release number.
+fn release(v: &str) -> Option<Vec<u32>> {
+    v.split('.').map(|p| p.parse().ok()).collect()
+}
+
+fn minecraft_ranges(jar: &[u8]) -> Vec<String> {
+    let read = || -> Option<Vec<String>> {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(jar)).ok()?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut z.by_name("fabric.mod.json").ok()?, &mut text).ok()?;
+        let meta: serde_json::Value = serde_json::from_str(&text).ok()?;
+        match &meta["depends"]["minecraft"] {
+            serde_json::Value::String(r) => Some(vec![r.clone()]),
+            serde_json::Value::Array(rs) => Some(rs.iter().filter_map(|r| r.as_str().map(String::from)).collect()),
+            _ => None,
+        }
+    };
+    read().unwrap_or_default()
+}
+
+/// One condition of a range: ">=1.21.7", "<1.22", or a bare version that must match exactly.
+fn satisfies(v: &[u32], cond: &str) -> bool {
+    let (op, rest) = ["<=", ">=", "<", ">", "="].iter().find_map(|op| cond.strip_prefix(op).map(|r| (*op, r))).unwrap_or(("=", cond));
+    let Some(w) = release(rest.trim()) else { return false };
+    let n = v.len().max(w.len());
+    let ord = (0..n).map(|i| v.get(i).unwrap_or(&0).cmp(w.get(i).unwrap_or(&0))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
+    match op {
+        "<=" => ord.is_le(),
+        ">=" => ord.is_ge(),
+        "<" => ord.is_lt(),
+        ">" => ord.is_gt(),
+        _ => ord.is_eq(),
+    }
 }
 
 /// A new instance comes with the Anti-Horizon client already in its mods, when it's Fabric on a version the client
@@ -48,14 +96,21 @@ pub fn preinstall(inst: &Instance) {
     }
 }
 
-/// Before a Fabric instance of a supported version (1.21.9 to 1.21.11, 26.1 to 26.3) starts: it gets the Anti-Horizon client (and the Fabric API the client needs), and
+/// Before a Fabric instance of a version the client supports starts: it gets the Anti-Horizon client (and the Fabric API the client needs), and
 /// an older client is swapped for the newest one: from the service when it has a newer signed one (asked for here,
 /// before each Play), else the one in this launcher, so a launcher update also updates the client. With
 /// "client in every instance" off in Settings, only instances made from a preset get it. A client the player switched
 /// off is left alone; an old copy put in by hand is switched off and replaced (development runs use dev instances).
 pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everywhere: bool) {
-    if inst.loader != "fabric" || !client_supports(&inst.version) || !inst.dev.is_empty() {
+    if inst.loader != "fabric" || !inst.dev.is_empty() || release(&inst.version).is_none() {
         return;
+    }
+    if !client_supports(&inst.version) {
+        // A version newer than this launcher's client may be in a newer one on the service: ask (quietly), then look again.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), crate::clientupdate::refresh(CLIENT_JAR, || {})).await;
+        if !client_supports(&inst.version) {
+            return;
+        }
     }
     if inst.preset.is_empty() && !everywhere {
         return;
@@ -95,3 +150,21 @@ pub async fn ensure_client(app: &AppHandle, inst: &Instance, game: &Path, everyw
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// The client built into this launcher says which versions it runs on, and releases inside its ranges pass while
+    /// snapshots and versions outside them don't.
+    #[test]
+    fn versions_come_from_the_jar() {
+        let jar = super::CLIENT_JAR;
+        assert!(!super::minecraft_ranges(jar).is_empty());
+        for v in ["1.21.7", "1.21.8", "1.21.10", "1.21.11", "26.1", "26.3", "26.4", "26.4.1"] {
+            assert!(super::supported_by(jar, v), "{v}");
+        }
+        for v in ["1.21.6", "1.20.1", "26.5", "26.4-pre-1", "26.5-snapshot-1", "1.21"] {
+            assert!(!super::supported_by(jar, v), "{v}");
+        }
+    }
+}
+

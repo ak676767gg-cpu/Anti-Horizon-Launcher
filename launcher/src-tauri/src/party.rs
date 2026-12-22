@@ -52,7 +52,9 @@ pub async fn party_answer(party: String, yes: bool) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn party_leave() -> Result<Value, String> {
-    call(Method::POST, "/v1/party/leave", None).await
+    let left = call(Method::POST, "/v1/party/leave", None).await?;
+    crate::voice::left_party();
+    Ok(left)
 }
 
 #[tauri::command]

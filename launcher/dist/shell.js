@@ -325,6 +325,73 @@ function flyMeteor() {
   ], { duration: 780 + Math.random() * 320, easing: "linear" });
 }
 
+// ---------------------------------------------------------------- snow (the Christmas theme)
+
+// Flakes of three sizes, the big ones nearer, so faster and brighter, each swaying on its own slow wave. It stops (one
+// still frame of snow) with reduced motion, "Moving background" off, or while a game runs or the window is hidden.
+const snow = { on: false, frame: 0, last: 0, flakes: [], W: 0, H: 0 };
+
+function letItSnow(on) {
+  snow.on = on;
+  $("#snow").hidden = !on;
+  cancelAnimationFrame(snow.frame);
+  snow.frame = 0;
+  if (on) { sizeSnow(); snowGo(); }
+}
+
+function sizeSnow() {
+  const c = $("#snow"), dpr = Math.min(2, devicePixelRatio || 1), W = innerWidth, H = innerHeight;
+  if (W === snow.W && H === snow.H && snow.flakes.length) return;
+  c.width = Math.round(W * dpr);
+  c.height = Math.round(H * dpr);
+  c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+  const n = Math.round((W * H) / 8500);
+  snow.flakes = Array.from({ length: n }, (_, i) => {
+    const near = i % 7 === 0 ? 1 : i % 3 === 0 ? 0.55 : 0.2; // a few big near flakes, more small far ones
+    return { x: Math.random() * W, y: Math.random() * H, r: 0.7 + near * 1.9 + Math.random() * 0.5, v: 14 + near * 38 + Math.random() * 8, a: 0.3 + near * 0.55, w: Math.random() * 7, s: 0.25 + Math.random() * 0.5 };
+  });
+  snow.W = W;
+  snow.H = H;
+}
+
+const snowStill = () => calm() || remember("still") === "on" || you.rest;
+
+function drawSnow(dt) {
+  const g = $("#snow").getContext("2d"), { W, H } = snow;
+  g.clearRect(0, 0, W, H);
+  for (const f of snow.flakes) {
+    if (dt) {
+      f.y += f.v * dt;
+      f.w += f.s * dt;
+      f.x += Math.sin(f.w) * f.v * 0.35 * dt;
+      if (f.y > H + 4) { f.y = -4; f.x = Math.random() * W; }
+      if (f.x < -4) f.x = W + 4; else if (f.x > W + 4) f.x = -4;
+    }
+    g.globalAlpha = f.a;
+    g.fillStyle = "#fff";
+    g.beginPath();
+    g.arc(f.x, f.y, f.r, 0, 7);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+function snowGo() {
+  if (!snow.on || snow.frame) return;
+  snow.last = performance.now();
+  const step = (now) => {
+    snow.frame = 0;
+    if (!snow.on) return;
+    if (snowStill()) return drawSnow(0); // one still frame; snowGo() starts it again
+    drawSnow(Math.min(0.05, (now - snow.last) / 1000));
+    snow.last = now;
+    snow.frame = requestAnimationFrame(step);
+  };
+  snow.frame = requestAnimationFrame(step);
+}
+addEventListener("resize", () => { if (snow.on) { snow.W = 0; sizeSnow(); drawSnow(0); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(snowGo, 50); });
+
 // ---------------------------------------------------------------- the art behind Play
 
 /** Shows a picture behind the Play page (or the stars, with none), fading from the one before. */
@@ -367,8 +434,10 @@ function youSize(px) {
   const box = $("#you");
   const dots = Math.round(px * Math.min(1.5, devicePixelRatio || 1));
   const c = $("canvas", box);
-  if (c.width !== dots) c.width = c.height = dots;
-  if (you.viewer && !you.viewer.running && you.ready) you.viewer.draw((performance.now() - you.viewer.started) / 50);
+  if (c.width === dots) return;
+  // A new size wipes the canvas: drawn again at once, even while it's paused (a game running, the window minimised).
+  c.width = c.height = dots;
+  if (you.viewer && you.ready) you.viewer.draw((performance.now() - you.viewer.started) / 50);
 }
 
 function youStart(catalog) {

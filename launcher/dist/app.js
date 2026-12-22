@@ -199,6 +199,7 @@ let minimised = false;
 function rest() {
   you.rest = document.hidden || minimised || state.instances.some((i) => i.running);
   youRun();
+  snowGo();
 }
 document.addEventListener("visibilitychange", rest);
 {
@@ -403,8 +404,45 @@ function coverOf(inst) {
   return art ? `img/mc/${art}-card.webp` : own ? shotUrl(own) : "";
 }
 
-/** The picture behind the Play page. A version without one stands under the stars; with no versions yet it's the newest update. */
+// ---------------------------------------------------------------- the Christmas theme
+
+// Only colours and the sky change: the main buttons turn red, snow falls and Play stands in front of a winter picture.
+// Kept in Settings (theme), so the client mod hears of it too; the copy in localStorage paints it before they load.
+const XMAS_ART = "img/christmas/home.webp", XMAS_SPOT = "50% 50%";
+const isXmas = () => document.documentElement.dataset.theme === "christmas";
+document.documentElement.dataset.theme = remember("theme") === "christmas" ? "christmas" : "";
+
+function applyTheme(t) {
+  const xmas = t === "christmas";
+  document.documentElement.dataset.theme = xmas ? "christmas" : "";
+  remember("theme", xmas ? "christmas" : "none");
+  letItSnow(xmas);
+  if (state.instances) showArt(current());
+}
+
+async function setTheme(t) {
+  if (!state.settings) return;
+  state.settings.theme = t;
+  $("#s-xmas").checked = t === "christmas";
+  applyTheme(t);
+  await invoke("save_settings", { settings: state.settings }).catch(fail);
+}
+
+// The update that brought it asks once, after the welcome and any other window, whether to switch. Not after the season.
+function askTheme() {
+  if (remember("theme-ask") === "christmas-2026" || Date.now() > Date.UTC(2027, 0, 7) || isXmas() || !state.settings) return;
+  if (wl.on || document.querySelector("dialog[open]")) return void setTimeout(askTheme, 2000);
+  remember("theme-ask", "christmas-2026");
+  const d = $("#dlg-theme");
+  d.returnValue = "";
+  d.showModal();
+  d.addEventListener("close", () => { if (d.returnValue === "yes") setTheme("christmas"); }, { once: true });
+}
+
+/** The picture behind the Play page. A version without one stands under the stars; with no versions yet it's the newest
+ * update. The Christmas theme puts its winter picture there instead. */
 function showArt(inst) {
+  if (isXmas()) return setArt(XMAS_ART, XMAS_SPOT);
   const art = inst ? artOf(inst.version) : Object.keys(ART).pop(), own = inst && pictures.get(inst.id);
   if (inst?.picture) setArt(ownPicture(inst));
   else if (art) setArt(`img/mc/${art}.webp`, ART[art]);
@@ -1489,6 +1527,11 @@ function news() {
   for (const p of fr.data?.incoming || []) {
     list.push({ title: `${p.name || "A player"} wants to be friends`, note: "You'll see when each other is playing.", act: "Accept", stay: true, run: async () => { if (!(await friendDo("friend_add", { name: p.uuid }))) toast($("#fr-error").textContent, "bad"); } });
   }
+  for (const c of talk.data?.chats || []) {
+    if (!c.unread || !friendOf(c.uuid)) continue;
+    const said = c.last && !c.last.mine ? c.last.text : "";
+    list.push({ title: `${nameOf(c.uuid)} wrote to you`, note: said ? (said.length > 90 ? `${said.slice(0, 89)}…` : said) : newLine(c.unread), act: "Read", run: () => openTalk(c.uuid) });
+  }
   if (!party.data?.party) {
     for (const i of party.data?.invites || []) {
       list.push({ title: `${i.leaderName || "A friend"} invited you to a party`, note: [i.label, i.server].filter(Boolean).join(" · ") || "Play together", act: "See it", run: openParty });
@@ -1625,6 +1668,7 @@ function renderSettings() {
   $("#s-prefetch").checked = s.prefetch;
   $("#s-discord").checked = s.discord_status;
   $("#s-friends").checked = s.friends_presence;
+  $("#s-xmas").checked = s.theme === "christmas";
   $("#s-console").checked = remember("console") !== "off";
   $("#s-intro").checked = remember("intro") !== "off";
   $("#s-still").checked = remember("still") !== "on";
@@ -1659,7 +1703,9 @@ function saveSettings() {
     java_path: $("#s-java").value.trim(),
     jvm_args: $("#s-jvm").value.trim(),
     keep_setup: $("#s-keep").checked,
+    theme: $("#s-xmas").checked ? "christmas" : "",
   });
+  if ((s.theme === "christmas") !== isXmas()) applyTheme(s.theme);
   memLabel();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
@@ -1747,6 +1793,8 @@ function renderJump() {
 // ---------------------------------------------------------------- friends
 
 const fr = { data: null, error: "", at: 0, busy: false, who: "" };
+// The open conversation and who wrote to you (the messages section below).
+const talk = { data: null, with: "", msgs: [], more: false, loading: false, older: "", error: "", timer: 0, reporting: false, seen: {} };
 const signedInAs = () => state.accounts?.find((a) => a.selected)?.uuid || "";
 
 async function loadFriends(force) {
@@ -1755,13 +1803,21 @@ async function loadFriends(force) {
     Object.assign(fr, { data: null, error: "", who: "" });
     return renderFriends();
   }
-  if (fr.who !== who) Object.assign(fr, { data: null, error: "", at: 0, who });
+  if (fr.who !== who) {
+    Object.assign(fr, { data: null, error: "", at: 0, who });
+    if (talk.with) closeTalk();
+    Object.assign(talk, { data: null, seen: {} });
+  }
   if (fr.busy || (!force && Date.now() - fr.at < 30_000)) return renderFriends();
   fr.busy = true;
   renderFriends();
   try {
-    const data = await invoke("friends_get");
-    if (fr.who === who) Object.assign(fr, { data, error: "" });
+    // Who wrote to you comes with the list; if only that fails, the counts wait for the next time.
+    const [data, chats] = await Promise.all([invoke("friends_get"), invoke("chat_get").catch(() => null)]);
+    if (fr.who === who) {
+      Object.assign(fr, { data, error: "" });
+      if (chats) gotChats(chats);
+    }
   } catch (err) {
     if (fr.who === who) fr.error = String(err);
   }
@@ -1769,6 +1825,10 @@ async function loadFriends(force) {
   fr.at = Date.now();
   renderFriends();
   if ($("#dlg-friends").open) renderFriendsDialog();
+  if (talk.with) {
+    $("#fr-title").textContent = nameOf(talk.with);
+    drawSay();
+  }
 }
 
 /** "Fabric 1.21.11", the way friends' versions are written. */
@@ -1790,10 +1850,12 @@ function renderFriends() {
   if (frSlot.hidden) return;
   const on = fr.data?.friends.filter((f) => f.online).length || 0;
   const asks = (fr.data?.incoming.length || 0) + (party.data?.party ? 0 : party.data?.invites?.length || 0);
+  const unread = unreadAll();
   const text = party.data?.party ? "In a party" : on ? `${on} playing` : "Friends";
-  frSlot.title = asks ? `Friends: ${plural(asks, "request")} waiting` : "Friends";
-  frSlot.setAttribute("aria-label", `Friends: ${text}${asks ? `, ${plural(asks, "request")} waiting` : ""}`);
-  frSlot.replaceChildren(...[icon("users"), h("span", {}, text), asks ? h("span", { class: "slot-tag" }, String(asks)) : null].filter(Boolean));
+  const waiting = [asks && `${plural(asks, "request")} waiting`, unread && newLine(unread).toLowerCase()].filter(Boolean).join(", ");
+  frSlot.title = waiting ? `Friends: ${waiting}` : "Friends";
+  frSlot.setAttribute("aria-label", `Friends: ${text}${waiting ? `, ${waiting}` : ""}`);
+  frSlot.replaceChildren(...[icon("users"), h("span", {}, text), asks + unread ? h("span", { class: "slot-tag" }, String(asks + unread)) : null].filter(Boolean));
 }
 
 function openFriends() {
@@ -1806,8 +1868,15 @@ function openFriends() {
 function renderFriendsDialog() {
   const d = fr.data || { friends: [], incoming: [], outgoing: [] };
   const act = (label, run, gold) => h("button", { class: `btn btn-sm${gold ? " btn-gold" : ""}`, type: "button", onclick: run }, label);
-  const row = (p, note, ...actions) => h("div", { class: p.online ? "fr-line is-on" : "fr-line" }, initial(p.name),
+  const row = (p, note, ...actions) => h("div", { class: `fr-line${p.online ? " is-on" : ""}${p.fresh ? " has-new" : ""}` }, initial(p.name),
     h("span", { class: "fr-text" }, h("strong", {}, p.name || "A player"), note ? h("small", {}, note) : null), ...actions);
+  // A friend who wrote: the count in place of the usual line, and Chat in gold until it's read.
+  const friend = (p, note, ...actions) => {
+    const n = unreadOf(p.uuid), who = p.name || "this friend";
+    const message = h("button", { class: `btn btn-sm${n ? " btn-gold" : ""}`, type: "button", "data-talk": p.uuid,
+      "aria-label": n ? `Chat with ${who}: ${newLine(n).toLowerCase()}` : `Chat with ${who}`, onclick: () => openTalk(p.uuid) }, "Chat");
+    return row({ ...p, fresh: n > 0 }, n ? newLine(n) : note, ...actions.slice(0, -1), message, actions.at(-1));
+  };
   const part = (title, rows) => (rows.length ? [h("h3", { class: "fr-sec" }, title), ...rows] : []);
   const removing = (p) => h("button", { class: "tool tool-bad", type: "button", title: "Remove", "aria-label": `Remove ${p.name || "this friend"}`, onclick: async () => {
     if (await ask(`Remove ${p.name || "this friend"}?`, "You stop seeing each other's games. Either of you can add the other again.", "Remove")) {
@@ -1824,8 +1893,8 @@ function renderFriendsDialog() {
   $("#fr-lists").replaceChildren(
     ...part("Want to be friends", d.incoming.map((p) => row(p, "", act("Accept", () => friendDo("friend_add", { name: p.uuid }), true), act("Decline", () => friendDo("friend_remove", { uuid: p.uuid }))))),
     ...together,
-    ...part("Playing now", on.map((p) => row(p, [p.version, p.server && `on ${p.server}`].filter(Boolean).join(" · ") || "In a world or a menu", p.server ? act("Join", away(() => joinFriend(p))) : null, removing(p)))),
-    ...part("Offline", off.map((p) => row(p, "", removing(p)))),
+    ...part("Playing now", on.map((p) => friend(p, [p.version, p.server && `on ${p.server}`].filter(Boolean).join(" · ") || "In a world or a menu", p.server ? act("Join", away(() => joinFriend(p))) : null, removing(p)))),
+    ...part("Offline", off.map((p) => friend(p, "", removing(p)))),
     ...part("Asked", d.outgoing.map((p) => row(p, "Waiting for them to add you back", act("Cancel", () => friendDo("friend_remove", { uuid: p.uuid }))))),
     ...(d.friends.length && !pd?.party ? [h("button", { class: "btn fr-party", type: "button", onclick: away(openParty) }, icon("users"), "Start a party")] : []),
     ...(d.incoming.length || d.friends.length || d.outgoing.length ? [] : [h("p", { class: "fr-note" }, fr.busy && !fr.data ? "Looking for your friends" : fr.error || "Nobody here yet. Add someone who plays with Anti Horizon to see when they're on, and where.")]));
@@ -1843,6 +1912,301 @@ async function friendDo(cmd, args) {
   } finally {
     renderFriendsDialog();
     renderFriends();
+  }
+}
+
+// ---------------------------------------------------------------- messages
+
+// The same conversations as the game's Friends page, through the same service. The launcher has no live line to the
+// service, so an open conversation asks for news every few seconds; who wrote to you comes with the friends list.
+const TALK_EVERY = 4000;
+const REPORT_REASONS = [["bullying", "Bullying or hate"], ["threats", "Threats or danger"], ["sexual", "Sexual or private"], ["scam", "Scam or stolen accounts"], ["spam", "Spam"], ["other", "Something else"]];
+
+const unreadOf = (uuid) => talk.data?.chats?.find((c) => c.uuid === uuid)?.unread || 0;
+const unreadAll = () => (talk.data?.chats || []).reduce((n, c) => n + (c.unread || 0), 0);
+const newLine = (n) => (n === 1 ? "A new message" : `${n} new messages`);
+const friendOf = (uuid) => fr.data?.friends.find((f) => f.uuid === uuid);
+const nameOf = (uuid) => friendOf(uuid)?.name || "Your friend";
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+function dayOf(at) {
+  const d = new Date(at), today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString([], { day: "numeric", month: "long" });
+}
+
+/** The list of who wrote last arrived: a small card for anyone who wrote since the last look, unless you're reading them. */
+function gotChats(data) {
+  const before = talk.data;
+  talk.data = data;
+  if (!before) return;
+  for (const c of data.chats || []) {
+    const was = before.chats?.find((x) => x.uuid === c.uuid)?.unread || 0;
+    const reading = $("#dlg-friends").open && talk.with === c.uuid;
+    if (c.unread > was && !reading) toast(`${nameOf(c.uuid)} wrote to you`, "", { label: "Read", run: () => openTalk(c.uuid) });
+  }
+}
+
+function openTalk(uuid) {
+  const dlg = $("#dlg-friends");
+  Object.assign(talk, { with: uuid, msgs: [], more: false, loading: true, older: "", error: "", reporting: false });
+  dlg.classList.add("talking");
+  $("#fr-title").textContent = nameOf(uuid);
+  $("#fr-error").textContent = "";
+  $("#fr-lists").hidden = true;
+  $("#dlg-friends .fr-foot").hidden = true;
+  $("#fr-talk").hidden = false;
+  $("#fr-report-form").hidden = true;
+  $("#fr-msgs").hidden = false;
+  $("#fr-report").hidden = $("#fr-block").hidden = false;
+  $("#fr-text").value = "";
+  $("#fr-text-label").textContent = `Write to ${nameOf(uuid)}`;
+  if (!dlg.open) {
+    dlg.showModal();
+    loadFriends(true);
+  }
+  drawTalk();
+  fetchTalk(true);
+  $("#fr-text").focus();
+}
+
+/** Back to the friends list (and the conversation stops asking for news). */
+function closeTalk() {
+  const was = talk.with;
+  clearTimeout(talk.timer);
+  Object.assign(talk, { with: "", msgs: [], reporting: false });
+  $("#dlg-friends").classList.remove("talking");
+  $("#fr-title").textContent = "Friends";
+  $("#fr-lists").hidden = false;
+  $("#dlg-friends .fr-foot").hidden = false;
+  $("#fr-talk").hidden = true;
+  return was;
+}
+
+function backToFriends() {
+  const was = closeTalk();
+  renderFriendsDialog();
+  $(`#fr-lists [data-talk="${was}"]`)?.focus();
+}
+
+/** Sent messages in the order the service gave them, then any still on their way. */
+function tidyTalk() {
+  talk.msgs = [...talk.msgs.filter((m) => m.id).sort((a, b) => a.id - b.id), ...talk.msgs.filter((m) => !m.id)];
+}
+
+function mergeTalk(list, more) {
+  const known = new Set(talk.msgs.filter((m) => m.id).map((m) => m.id));
+  talk.msgs.push(...list.filter((m) => !known.has(m.id)));
+  tidyTalk();
+  if (more != null) talk.more = more;
+}
+
+async function fetchTalk(first) {
+  clearTimeout(talk.timer);
+  const uuid = talk.with;
+  if (!uuid) return;
+  if (!first && document.hidden) {
+    talk.timer = setTimeout(() => fetchTalk(false), TALK_EVERY);
+    return;
+  }
+  try {
+    const d = await invoke("chat_history", { uuid });
+    if (talk.with !== uuid) return;
+    mergeTalk(d.messages || [], first ? !!d.more : null);
+    talk.error = "";
+  } catch (err) {
+    if (talk.with !== uuid) return;
+    // A check that fails later keeps what's already showing; the next one tries again.
+    if (!talk.msgs.length) talk.error = String(err);
+  }
+  talk.loading = false;
+  drawTalk();
+  markSeen();
+  clearTimeout(talk.timer);
+  talk.timer = setTimeout(() => fetchTalk(false), TALK_EVERY);
+}
+
+async function olderTalk() {
+  const uuid = talk.with, first = talk.msgs.find((m) => m.id);
+  if (!first || talk.older === "loading") return;
+  const box = $("#fr-msgs"), from = box.scrollHeight - box.scrollTop;
+  talk.older = "loading";
+  drawTalk({ keep: from });
+  try {
+    const d = await invoke("chat_history", { uuid, before: first.id });
+    if (talk.with !== uuid) return;
+    mergeTalk(d.messages || [], !!d.more);
+    talk.older = "";
+  } catch (err) {
+    if (talk.with !== uuid) return;
+    talk.older = String(err);
+  }
+  drawTalk({ keep: from });
+}
+
+/** Tells the service you've read up to the newest message from them, and clears their count here. */
+function markSeen() {
+  const uuid = talk.with;
+  const last = [...talk.msgs].reverse().find((m) => m.id && !m.mine);
+  if (!uuid || !last || document.hidden || (talk.seen[uuid] || 0) >= last.id) return;
+  talk.seen[uuid] = last.id;
+  invoke("chat_seen", { uuid, upto: last.id }).catch(() => { talk.seen[uuid] = 0; });
+  const c = talk.data?.chats?.find((x) => x.uuid === uuid);
+  if (c) c.unread = 0;
+  renderFriends();
+}
+
+function msgLine(m, who) {
+  let foot;
+  if (m.state === "sending") foot = h("small", {}, "Sending");
+  else if (m.state === "failed") foot = h("small", {}, `Didn't send${m.trouble ? `: ${m.trouble}` : "."} `, h("button", { class: "btn-text", type: "button", onclick: () => sendTalk(m) }, "Try again"));
+  else foot = h("small", {}, clock(m.at));
+  return h("div", { class: `fr-msg${m.mine ? " mine" : ""}${m.state === "failed" ? " failed" : ""}` },
+    h("p", {}, h("span", { class: "vh" }, m.mine ? "You: " : `${who}: `), m.text), foot);
+}
+
+function drawTalk(opts = {}) {
+  if (!talk.with) return;
+  const box = $("#fr-msgs");
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  const who = nameOf(talk.with);
+  const note = (title, text, ...acts) => h("div", { class: "fr-talk-note" }, h("strong", {}, title), text ? h("p", {}, text) : null, ...acts);
+  const kids = [];
+  if (talk.loading && !talk.msgs.length) kids.push(waitLine("Getting your messages"));
+  else if (talk.error && !talk.msgs.length) {
+    kids.push(note("Couldn't get your messages", talk.error, h("button", { class: "btn btn-sm", type: "button", onclick: () => {
+      Object.assign(talk, { loading: true, error: "" });
+      drawTalk();
+      fetchTalk(true);
+    } }, "Try again")));
+  } else if (!talk.msgs.length) {
+    kids.push(note(`No messages with ${who} yet`, "Our team only reads messages that are in a report. Messages are deleted after 30 days."));
+  } else {
+    if (!talk.more) kids.push(h("p", { class: "fr-day" }, `The start of your messages with ${who}`));
+    else if (talk.older === "loading") kids.push(waitLine("Getting older messages"));
+    else kids.push(h("div", { class: "fr-older" }, talk.older ? h("small", {}, `Couldn't get older messages: ${talk.older}`) : null,
+      h("button", { class: "btn btn-sm", type: "button", onclick: olderTalk }, talk.older ? "Try again" : "Show older messages")));
+    let day = "";
+    for (const m of talk.msgs) {
+      const d = dayOf(m.at);
+      if (d !== day) kids.push(h("p", { class: "fr-day" }, (day = d)));
+      kids.push(msgLine(m, who));
+    }
+  }
+  box.replaceChildren(...kids);
+  if (opts.keep != null) box.scrollTop = box.scrollHeight - opts.keep;
+  else if (atEnd || opts.end) box.scrollTop = box.scrollHeight;
+  drawSay();
+}
+
+/** The box you write in, or why you can't write right now. */
+function drawSay() {
+  const s = talk.data?.stopped, off = !!talk.data?.off;
+  const until = s?.until ? new Date(s.until).toLocaleString([], { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }) : "";
+  const why = s ? (until ? `Our team stopped your messages until ${until}.` : "Our team stopped your messages for good.")
+    : fr.data && !friendOf(talk.with) ? "You're not friends any more, so you can't write to them." : "";
+  const stop = $("#fr-say-stop");
+  if (off && !why) {
+    stop.replaceChildren(h("p", {}, "Your messages are off: friends can't write to you, and you can't write to them."),
+      h("button", { class: "btn btn-sm", type: "button", onclick: async (ev) => {
+        ev.currentTarget.disabled = true;
+        try {
+          await invoke("chat_off", { off: false });
+          if (talk.data) talk.data.off = false;
+        } catch (err) {
+          $("#fr-error").textContent = String(err);
+        }
+        drawSay();
+        if (!talk.data?.off) $("#fr-text").focus();
+      } }, "Turn messages on"));
+  } else {
+    stop.replaceChildren(why ? h("p", {}, why) : "");
+  }
+  stop.hidden = talk.reporting || (!why && !off);
+  $("#fr-say-box").hidden = talk.reporting || !!why || off;
+}
+
+async function sendTalk(again) {
+  const uuid = talk.with;
+  let m = again;
+  if (!m) {
+    const text = $("#fr-text").value.trim();
+    if (!uuid || !text) return;
+    m = { mine: true, text, at: Date.now(), token: newToken() };
+    talk.msgs.push(m);
+    $("#fr-text").value = "";
+  }
+  Object.assign(m, { state: "sending", trouble: "" });
+  drawTalk({ end: true });
+  try {
+    const r = await invoke("chat_send", { uuid, text: m.text, token: m.token });
+    Object.assign(m, { id: r.id, text: r.text, at: r.at, state: "" });
+    // A check for news may have brought this message in already: keep one copy.
+    talk.msgs = talk.msgs.filter((x) => x === m || x.id !== r.id);
+    tidyTalk();
+  } catch (err) {
+    Object.assign(m, { state: "failed", trouble: String(err) });
+  }
+  if (talk.with === uuid) drawTalk({ end: true });
+}
+
+async function blockTalk() {
+  const uuid = talk.with, who = nameOf(uuid);
+  if (!uuid || !(await ask(`Block ${who}?`, "You stop being friends, and nothing they send reaches you.", "Block"))) return;
+  try {
+    await invoke("chat_block", { uuid });
+    backToFriends();
+    toast(`${who} is blocked.`);
+    loadFriends(true);
+  } catch (err) {
+    $("#fr-error").textContent = String(err);
+  }
+}
+
+function openReport() {
+  talk.reporting = true;
+  $("#fr-report-title").textContent = `Report ${nameOf(talk.with)}`;
+  $("#fr-reasons").replaceChildren(...REPORT_REASONS.map(([key, label]) => h("label", { class: "check-line" },
+    h("input", { type: "radio", name: "fr-reason", value: key, onchange: () => ($("#fr-report-send").disabled = false) }), label)));
+  $("#fr-report-block").checked = false;
+  Object.assign($("#fr-report-send"), { disabled: true, textContent: "Send report" });
+  $("#fr-msgs").hidden = true;
+  $("#fr-report").hidden = $("#fr-block").hidden = true;
+  $("#fr-report-form").hidden = false;
+  drawSay();
+  $("#fr-reasons input").focus();
+}
+
+function closeReport() {
+  talk.reporting = false;
+  $("#fr-report-form").hidden = true;
+  $("#fr-msgs").hidden = false;
+  $("#fr-report").hidden = $("#fr-block").hidden = false;
+  drawTalk({ end: true });
+  $("#fr-report").focus();
+}
+
+async function sendReport(ev) {
+  ev.preventDefault();
+  const reason = $("#fr-reasons input:checked")?.value, uuid = talk.with, block = $("#fr-report-block").checked;
+  if (!reason || !uuid) return;
+  Object.assign($("#fr-report-send"), { disabled: true, textContent: "Sending your report" });
+  $("#fr-error").textContent = "";
+  try {
+    await invoke("chat_report", { uuid, reason, block });
+    toast(block ? "Thanks. Our team will look at your report, and they're blocked." : "Thanks. Our team will look at your report.");
+    if (block) {
+      backToFriends();
+      loadFriends(true);
+    } else {
+      closeReport();
+    }
+  } catch (err) {
+    $("#fr-error").textContent = String(err);
+    Object.assign($("#fr-report-send"), { disabled: false, textContent: "Send report" });
   }
 }
 
@@ -2382,6 +2746,57 @@ async function partySetup(p) {
   }
 }
 
+// ---------------------------------------------------------------- party voice (src-tauri/src/voice.rs)
+
+// Talking with the friends in your party, through Discord. The launcher holds the call; the game shows it too.
+const voice = { data: null, busy: "" };
+listen("voice", ({ payload }) => { voice.data = payload; redrawParty(); });
+
+async function voiceDo(what) {
+  voice.busy = what;
+  redrawParty();
+  try {
+    voice.data = await invoke("voice_do", { what });
+  } catch (err) {
+    voice.data = { ...(voice.data || {}), error: String(err) };
+  }
+  voice.busy = "";
+  redrawParty();
+}
+
+function voiceSection(line) {
+  if (!voice.data) invoke("voice_get").then((v) => { voice.data = v; redrawParty(); }).catch(() => {});
+  const v = voice.data || { state: "off", linked: false, people: [] };
+  const busy = !!voice.busy;
+  const btn = (label, what, gold, pressed) => h("button", { class: `btn btn-sm ${gold ? "btn-gold" : "btn-line"}`, type: "button", disabled: busy, "aria-pressed": pressed == null ? null : String(pressed), onclick: () => voiceDo(what) }, label);
+  const err = v.error ? h("p", { class: "form-error", role: "alert" }, v.error) : null;
+  const head = h("p", { class: "fr-sec" }, "Voice");
+  const waiting = { loading: "Getting voice chat ready", connecting: "Signing in to Discord", joining: "Joining the party's voice" }[v.state];
+  if (waiting) return h("div", { class: "fr-lists" }, head, waitLine(waiting), err);
+  if (v.state === "linking") {
+    return h("div", { class: "fr-lists" }, head, h("p", { class: "fr-note" }, "Finish in Discord: it opened in the Discord app or your browser."), err);
+  }
+  if (v.state === "call") {
+    const people = (v.people || []).map((p) => {
+      const row = line(p.me ? `${p.name} (you)` : p.name, p.speaking ? "Talking" : p.deafened ? "Deafened" : p.muted ? "Muted" : "In voice");
+      if (p.speaking) row.classList.add("talking");
+      return row;
+    });
+    return h("div", { class: "fr-lists" }, head, ...people,
+      h("div", { class: "voice-acts" },
+        btn(v.muted ? "Unmute" : "Mute", v.muted ? "unmute" : "mute", false, v.muted),
+        btn(v.deafened ? "Undeafen" : "Deafen", v.deafened ? "undeafen" : "deafen", false, v.deafened),
+        btn("Leave voice", "leave")),
+      err);
+  }
+  return h("div", { class: "fr-lists" }, head,
+    h("p", { class: "fr-note" }, v.linked ? `Talk with your party while you play${v.me ? `, as ${v.me} on Discord` : ""}.` : "Talk with your party while you play. It goes through Discord, so everyone needs a Discord account."),
+    h("div", { class: "voice-acts" },
+      btn(v.linked ? "Join voice" : "Join voice with Discord", "join", true),
+      v.linked ? btn("Unlink Discord", "unlink") : null),
+    err);
+}
+
 function drawParty() {
   const d = party.data;
   const p = d?.party;
@@ -2453,6 +2868,7 @@ function drawParty() {
       : counting ? h("p", { class: "fr-note", role: "status" }, `The others are starting now. Get the mods, then join them${p.server ? ` on ${p.server}` : ""}.`)
       : null,
     h("div", { class: "fr-lists" }, h("p", { class: "fr-sec" }, `${ready} of ${p.members.filter((m) => m.joined).length} ready`), ...members),
+    voiceSection(line),
     canAsk.length ? h("div", { class: "fr-lists" }, h("p", { class: "fr-sec" }, "Invite friends"),
       ...canAsk.map((f) => line(f.name, f.online ? "Playing now" : "Offline", small("Invite", () => partyDo("party_invite", { uuid: f.uuid }))))) : null,
     p.leading && !inst ? h("p", { class: "opt-note" }, "The version this party started from isn't on this PC any more. End the party and start a new one.") : null,
@@ -2633,6 +3049,8 @@ function stardustBody(d) {
 
       h("p", { class: "sd-when" }, !claimed ? "Claim it within " : nextGift ? `Next: ${nextGift.name} in ` : `Next: ${amounts[next - 1]} in `, h("span", { class: "sd-next" }, nextStardust())),
       h("p", {}, "Miss a day and you're back at day 1. Your Stardust stays."),
+      // Christmas (the service says when): every day pays double, and the store's wings are a quarter off.
+      d.festive ? h("p", { class: "sd-fest" }, `Christmas: every day pays double until the end of ${new Date(`${d.festive.until}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "long", timeZone: "UTC" })}, and all wings are 25% off.`) : null,
       h("button", { class: "btn btn-line btn-sm sd-store", type: "button", onclick: (e) => openStore("", e.currentTarget) }, "Open the store")),
   ];
 }
@@ -3086,7 +3504,7 @@ function wire() {
   $("#dlg-login").addEventListener("close", () => invoke("login_cancel").catch(() => {}));
 
   for (const id of ["s-mem", "s-java", "s-jvm"]) $(`#${id}`).addEventListener("input", saveSettings);
-  for (const id of ["s-gc", "s-min", "s-tray", "s-check", "s-gpu", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends", "s-keep"]) $(`#${id}`).addEventListener("change", saveSettings);
+  for (const id of ["s-gc", "s-min", "s-tray", "s-check", "s-gpu", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends", "s-keep", "s-xmas"]) $(`#${id}`).addEventListener("change", saveSettings);
   $("#import-other").addEventListener("click", openImport);
   wireFind();
   $("#fr-add").addEventListener("submit", async (ev) => {
@@ -3095,12 +3513,24 @@ function wire() {
     if (!name) return;
     if (await friendDo("friend_add", { name })) $("#fr-name").value = "";
   });
+  $("#fr-say").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    sendTalk();
+  });
+  $("#fr-back").addEventListener("click", backToFriends);
+  $("#fr-block").addEventListener("click", blockTalk);
+  $("#fr-report").addEventListener("click", openReport);
+  $("#fr-report-cancel").addEventListener("click", closeReport);
+  $("#fr-report-form").addEventListener("submit", sendReport);
+  $("#dlg-friends").addEventListener("close", closeTalk);
+  // Back from a hidden window: catch up on the open conversation straight away.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && talk.with) fetchTalk(false); });
   $("#s-open").addEventListener("click", () => invoke("open_data_folder").catch(fail));
   // A per-PC preference, so it lives with the window rather than in the launcher's settings file.
   $("#s-console").addEventListener("change", (ev) => remember("console", ev.target.checked ? "on" : "off"));
   $("#s-intro").addEventListener("change", (ev) => remember("intro", ev.target.checked ? "on" : "off"));
   $("#s-keep-open").addEventListener("click", () => invoke("keep_open").catch(fail));
-  $("#s-still").addEventListener("change", (ev) => remember("still", ev.target.checked ? "off" : "on"));
+  $("#s-still").addEventListener("change", (ev) => { remember("still", ev.target.checked ? "off" : "on"); snowGo(); });
 }
 
 let fetchingNew = false;
@@ -3189,6 +3619,8 @@ async function init() {
   } catch (err) {
     fail(err);
   }
+  applyTheme(state.settings?.theme);
+  setTimeout(askTheme, 2500);
   // CurseForge appears once this version of the launcher carries its own CurseForge key; until then, Modrinth only.
   if (!state.features?.curseforge) {
     state.features = { curseforge: false };
@@ -3626,7 +4058,10 @@ function cosTag(kind, id) {
   // A service from before Stardust answers in dollars; those aren't shown as Stardust.
   if (!st || (st.status === "sale" && cos.store.currency !== "STARDUST")) return h("span", { class: "cos-lock" }, "Store");
   return h("span", { class: "cos-lock" }, ...(st.status === "sale"
-    ? [h("img", { src: "img/stardust-small.svg", width: "15", height: "15", alt: "" }), amountOf(st.price), h("span", { class: "sr" }, " Stardust")]
+    ? [h("img", { src: "img/stardust-small.svg", width: "15", height: "15", alt: "" }),
+      // In a sale (Christmas: wings 25% off) the old price stands crossed out first.
+      st.was ? h("s", { class: "cos-was" }, h("span", { class: "sr" }, "was "), amountOf(st.was), h("span", { class: "sr" }, ", now ")) : null,
+      amountOf(st.price), h("span", { class: "sr" }, " Stardust")]
     : [st.status === "reward" ? `Day ${st.day}` : "Locked"]));
 }
 const sameLook = (a, b) => ["cape", "wings", "head", "trail", "pet"].every((k) => (a[k] || null) === (b[k] || null));

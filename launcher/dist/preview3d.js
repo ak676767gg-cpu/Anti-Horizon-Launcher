@@ -578,14 +578,18 @@ const Preview3D = (() => {
       this.canvas = canvas;
       const gl = (this.gl = canvas.getContext("webgl", { alpha: true, antialias: true, premultipliedAlpha: false, preserveDrawingBuffer: !!opts.still }));
       if (!gl) throw new Error("WebGL isn't available");
-      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
-      const prog = (this.prog = gl.createProgram());
-      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
-      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
-      gl.linkProgram(prog);
-      this.buf = gl.createBuffer();
-      this.textures = new Map();
-      this.slots = {}; // where the shader keeps each setting
+      this.setup();
+      // Windows can take the drawing away (a game starting, a driver update, waking from sleep). Without this the
+      // character stays blank until the launcher restarts; with it, everything is made again and drawn once it's back.
+      canvas.addEventListener("webglcontextlost", (ev) => { ev.preventDefault(); this.lost = true; });
+      canvas.addEventListener("webglcontextrestored", () => {
+        this.lost = false;
+        for (const v of this.videos.values()) v.el.pause();
+        this.videos.clear();
+        this.setup();
+        this.onReady?.();
+        if (!this.running) this.draw((performance.now() - this.started) / 50);
+      });
       this.look = {};
       const cat = opts.catalog;
       this.flows = opts.flows || (cat ? Object.fromEntries(cat.cape.filter((c) => c.flow).map((c) => [c.id, c.flow])) : {});
@@ -620,6 +624,19 @@ const Preview3D = (() => {
       this.paused = false;
       this.started = performance.now();
       if (!opts.still && opts.hands !== false) this.interact();
+    }
+
+    /** The shaders, the shape buffer and the picture cache: made at the start and again after the drawing was lost. */
+    setup() {
+      const gl = this.gl;
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+      const prog = (this.prog = gl.createProgram());
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS));
+      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(prog);
+      this.buf = gl.createBuffer();
+      this.textures = new Map();
+      this.slots = {}; // where the shader keeps each setting
     }
 
     texture(url, smooth) {
@@ -701,6 +718,7 @@ const Preview3D = (() => {
     /** Draws one frame; `t` is the game time in ticks (20 a second). */
     draw(t) {
       const gl = this.gl, cv = this.canvas;
+      if (this.lost || gl.isContextLost()) return;
       const w = cv.width, h = cv.height;
       gl.viewport(0, 0, w, h);
       gl.clearColor(0, 0, 0, 0);
@@ -732,7 +750,7 @@ const Preview3D = (() => {
       else wings(batches, tex("wings", L.wings, false), this.glowing.has(L.wings) ? tex("wings", `${L.wings}-glow`, false) : null, t);
       const item = this.heads[L.head] || (L.head ? { id: L.head } : null);
       const pixel = item && item.kind === "model" || item?.kind === "orbit";
-      if (item?.kind === "rig") rigDraw(batches, this.rig(`head/${L.head}`), tex("head", L.head, false), HEAD, (performance.now() - this.started) / 1000, "idle");
+      if (item?.kind === "rig") rigDraw(batches, this.rig(`head/${L.head}`), tex("head", L.head, false), HEAD, (performance.now() - this.started) / 1000, walking && !this.emote ? "walk" : "idle");
       else head(batches, item, tex("head", L.head, !pixel), item?.kind === "singularity" ? { core: tex("head", `${L.head}-core`), ring: tex("head", `${L.head}-ring`) } : {}, t);
 
       // Trails and pets.

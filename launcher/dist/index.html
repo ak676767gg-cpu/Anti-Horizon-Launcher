@@ -51,6 +51,7 @@
   <canvas class="stars" id="stars-far"></canvas>
   <canvas class="stars" id="stars-near"></canvas>
   <span class="meteor" id="meteor"></span>
+  <canvas class="snow" id="snow" hidden></canvas>
   <div class="art none" id="art"><div class="art-fade" id="art-fade"><div class="art-in" id="art-in"></div><div class="art-shade"></div></div></div>
   <div class="you" id="you"><canvas width="600" height="600"></canvas></div>
 </div>
@@ -245,7 +246,7 @@
           <label class="switch"><input type="checkbox" id="s-jei"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD and the aurora title screen) to every Fabric version you have on 1.21.9 to 1.21.11 or 26.1 to 26.3 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
+          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD and the aurora title screen) to every Fabric version you have on 1.21.7 to 1.21.11 or 26.1 to 26.4.1 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
           <label class="switch"><input type="checkbox" id="s-client"><span></span></label>
         </div>
         <div class="setting">
@@ -267,6 +268,10 @@
         <div class="setting">
           <div><label for="s-intro">Startup animation</label><p>The falling star and the name when the launcher starts. A click or any key skips it.</p></div>
           <label class="switch"><input type="checkbox" id="s-intro"><span></span></label>
+        </div>
+        <div class="setting">
+          <div><label for="s-xmas">Christmas theme</label><p>Red buttons, snow falling over the sky and a winter picture behind Play. In the game, snow on the Right Shift menu too.</p></div>
+          <label class="switch"><input type="checkbox" id="s-xmas"><span></span></label>
         </div>
         <div class="setting">
           <div><label for="s-still">Moving background</label><p>The shooting stars, and your character looking around in the Wardrobe. They always stop while a game runs or the launcher is minimised.</p></div>
@@ -423,6 +428,34 @@
       </form>
       <p class="fr-hint">They need to have played with Anti Horizon once. When you've both added each other, you see when they play and on which server.</p>
     </div>
+    <div class="fr-talk" id="fr-talk" hidden>
+      <div class="fr-talk-bar">
+        <button class="btn btn-sm" type="button" id="fr-back"><svg class="i i-sm" aria-hidden="true"><use href="#i-back"/></svg>Friends</button>
+        <button class="btn btn-sm" type="button" id="fr-report">Report</button>
+        <button class="btn btn-sm" type="button" id="fr-block">Block</button>
+      </div>
+      <div class="fr-msgs" id="fr-msgs" role="log" aria-label="Messages" tabindex="0"></div>
+      <div class="fr-say-stop" id="fr-say-stop" hidden></div>
+      <div class="fr-say-box" id="fr-say-box">
+        <label for="fr-text" id="fr-text-label">Write to them</label>
+        <form class="fr-add" id="fr-say">
+          <input id="fr-text" maxlength="256" autocomplete="off">
+          <button class="btn" type="submit">Send</button>
+        </form>
+      </div>
+      <form class="fr-report" id="fr-report-form" hidden>
+        <fieldset>
+          <legend id="fr-report-title">Report them</legend>
+          <p class="fr-hint">Pick what's wrong. Our team gets it with your last 30 messages with them. They aren't told who reported them.</p>
+          <div class="fr-reasons" id="fr-reasons"></div>
+        </fieldset>
+        <label class="check-line"><input type="checkbox" id="fr-report-block">Also block them: you stop being friends, and nothing they send reaches you.</label>
+        <div class="fr-report-acts">
+          <button class="btn btn-gold" type="submit" id="fr-report-send" disabled>Send report</button>
+          <button class="btn" type="button" id="fr-report-cancel">Cancel</button>
+        </div>
+      </form>
+    </div>
   </div>
 </dialog>
 
@@ -465,6 +498,17 @@
     <div class="find-list" id="find-list" role="listbox" aria-label="Results"></div>
     <p class="find-hint"><kbd>&uarr;</kbd><kbd>&darr;</kbd> to move, <kbd>Enter</kbd> to open, <kbd>Esc</kbd> to close</p>
   </div>
+</dialog>
+
+<dialog id="dlg-theme" aria-labelledby="theme-title">
+  <form method="dialog" class="sheet">
+    <h2 id="theme-title" class="sheet-title">Switch to the Christmas theme?</h2>
+    <p class="lede">Red buttons, snow falling over the sky and a winter picture behind Play. Nothing moves or changes place. You can switch back any time in Settings.</p>
+    <footer class="sheet-foot">
+      <button class="btn btn-line" value="no">Keep the stars</button>
+      <button class="btn btn-gold btn-xmas" value="yes" autofocus>Switch to Christmas</button>
+    </footer>
+  </form>
 </dialog>
 
 <dialog id="dlg-confirm" aria-labelledby="confirm-title">

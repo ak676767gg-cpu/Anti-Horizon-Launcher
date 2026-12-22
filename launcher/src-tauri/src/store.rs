@@ -66,6 +66,9 @@ pub struct Settings {
     pub wait_in_tray: bool,
     /// Keep a copy of the setup in its own folder, to bring back after a reinstall (keep.rs).
     pub keep_setup: bool,
+    /// The launcher's look: "" for the starry night, "christmas" for red buttons, snow and the winter picture on Play.
+    /// The client mod reads it from ~/.anti-horizon/theme.json for its own snow and title screen.
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -85,6 +88,7 @@ impl Default for Settings {
             fast_gpu: true,
             wait_in_tray: false,
             keep_setup: true,
+            theme: String::new(),
         }
     }
 }
@@ -102,6 +106,10 @@ pub fn get_settings() -> Settings {
 pub fn save_settings(settings: Settings) -> Result<(), String> {
     let mut s = settings;
     s.memory_mb = s.memory_mb.clamp(1024, 65536);
+    if s.theme != "christmas" {
+        s.theme = String::new();
+    }
+    let _ = write_json(&crate::platform::home().join(".anti-horizon").join("theme.json"), &serde_json::json!({ "theme": s.theme }));
     write_json(&root().join("settings.json"), &s)
 }
 

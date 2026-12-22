@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the Mac app's own Info.plist by Tauri. macOS asks before an app may use the microphone and shows this
+     line; party voice (src/voice.rs) needs it. -->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Anti Horizon uses your microphone when you join voice with your party.</string>
+</dict>
+</plist>

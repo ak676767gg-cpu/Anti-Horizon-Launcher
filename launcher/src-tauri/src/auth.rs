@@ -115,6 +115,24 @@ fn save(book: &Book) -> Result<(), String> {
     std::fs::rename(&tmp, book_path()).map_err(e)
 }
 
+/// Another small file kept like accounts.dat: encrypted for this Windows user, readable by this user only elsewhere.
+pub(crate) fn save_sealed(path: &std::path::Path, plain: &[u8]) -> Result<(), String> {
+    let sealed = sealed::seal(plain).ok_or("Windows couldn't encrypt the file.")?;
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    file.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, &sealed)).map_err(e)?;
+    std::fs::rename(&tmp, path).map_err(e)
+}
+
+/// What save_sealed wrote, or None.
+pub(crate) fn load_sealed(path: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().and_then(|raw| sealed::open(&raw))
+}
+
 fn views(book: &Book) -> Vec<AccountView> {
     book.accounts
         .iter()
