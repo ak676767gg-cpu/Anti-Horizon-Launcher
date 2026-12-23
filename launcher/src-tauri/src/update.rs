@@ -43,10 +43,12 @@ fn installed() -> bool {
 
 fn updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app.updater_builder();
-    // Tests point this at a local copy of the update files instead of the live site. Whatever it points at, an
+    // Test builds (release.ps1 -AllowHttp) can use a local copy of the update files instead of the live site. An
     // installer still has to carry a valid signature from the launcher's own key.
-    if let Ok(url) = std::env::var("AH_LAUNCHER_UPDATES") {
-        builder = builder.endpoints(vec![url.parse().map_err(e)?]).map_err(e)?;
+    if cfg!(debug_assertions) || option_env!("AH_TEST_BUILD").is_some() {
+        if let Ok(url) = std::env::var("AH_LAUNCHER_UPDATES") {
+            builder = builder.endpoints(vec![url.parse().map_err(e)?]).map_err(e)?;
+        }
     }
     builder.build().map_err(e)
 }

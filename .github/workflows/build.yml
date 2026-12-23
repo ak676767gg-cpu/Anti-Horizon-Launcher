@@ -1,11 +1,11 @@
-# Builds the Anti Horizon Launcher for macOS and Linux on GitHub's own computers, straight from the code in this
+# Builds the Anti Horizon Launcher for Windows, macOS and Linux on GitHub's own computers, straight from the code in this
 # repository, and publishes it as a GitHub release when a version tag (v1.2.3) is pushed. Every download gets a
 # SHA-256 fingerprint and a signed record saying it was built here, from this exact commit:
 #
 #   gh attestation verify Anti-Horizon-Launcher-mac.dmg --repo ak676767gg-cpu/Anti-Horizon-Launcher
 #
-# The Windows version is built and signed by the developer and is on anti-horizon.com. The update signatures that
-# installed launchers check are added on the developer's computer too, so the signing key never leaves it.
+# anti-horizon.com hands out this same Windows installer. The update signatures that installed launchers check are
+# added on the developer's computer, so the signing key never leaves it.
 name: Build
 
 on:
@@ -17,6 +17,42 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    name: Windows (installer)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build
+        working-directory: launcher
+        env:
+          AH_MSA_CLIENT_ID: ${{ secrets.AH_MSA_CLIENT_ID }}
+          AH_CURSEFORGE_KEY: ${{ secrets.AH_CURSEFORGE_KEY }}
+        run: |
+          if [ -z "$AH_MSA_CLIENT_ID" ]; then echo "::error::The AH_MSA_CLIENT_ID secret is missing, so this build couldn't sign in."; exit 1; fi
+          # Update signatures are added later, on the developer's computer.
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > unsigned.json
+          npx --yes @tauri-apps/cli@2.13.1 build --config unsigned.json
+      - name: Package
+        run: |
+          mkdir out
+          cp launcher/src-tauri/target/release/bundle/nsis/*-setup.exe out/Anti-Horizon-Launcher-Setup.exe
+          ls -la out
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows
+          path: out/*
+          if-no-files-found: error
+
   mac:
     name: macOS (Apple silicon and Intel)
     runs-on: macos-latest
@@ -25,7 +61,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Rust for both kinds of Mac
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build
@@ -35,7 +71,7 @@ jobs:
           AH_CURSEFORGE_KEY: ${{ secrets.AH_CURSEFORGE_KEY }}
         run: |
           if [ -z "$AH_MSA_CLIENT_ID" ]; then echo "::error::The AH_MSA_CLIENT_ID secret is missing, so this build couldn't sign in."; exit 1; fi
-          npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin
+          npx --yes @tauri-apps/cli@2.13.1 build --target universal-apple-darwin
       - name: Package
         run: |
           B="launcher/src-tauri/target/universal-apple-darwin/release/bundle"
@@ -44,10 +80,10 @@ jobs:
           # What installed launchers update from: the app itself, packed so it unpacks to the .app.
           tar -czf out/Anti-Horizon-Launcher-mac.app.tar.gz -C "$B/macos" "Anti-Horizon Launcher.app"
           ls -la out
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: out/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mac
           path: out/*
@@ -62,7 +98,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: System libraries
         # libayatana-appindicator3: the tray icon the launcher waits in while a game runs; the AppImage carries it.
         run: |
@@ -75,7 +111,7 @@ jobs:
           AH_CURSEFORGE_KEY: ${{ secrets.AH_CURSEFORGE_KEY }}
         run: |
           if [ -z "$AH_MSA_CLIENT_ID" ]; then echo "::error::The AH_MSA_CLIENT_ID secret is missing, so this build couldn't sign in."; exit 1; fi
-          npx --yes @tauri-apps/cli@2 build
+          npx --yes @tauri-apps/cli@2.13.1 build
       - name: Package
         run: |
           B="launcher/src-tauri/target/release/bundle"
@@ -84,10 +120,10 @@ jobs:
           cp "$B"/deb/*.deb out/Anti-Horizon-Launcher-linux-amd64.deb
           cp "$B"/rpm/*.rpm out/Anti-Horizon-Launcher-linux-x86_64.rpm
           ls -la out
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: out/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux
           path: out/*
@@ -95,13 +131,13 @@ jobs:
 
   release:
     name: Release
-    needs: [mac, linux]
+    needs: [windows, mac, linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: out
           merge-multiple: true
@@ -113,11 +149,11 @@ jobs:
         run: |
           V="${GITHUB_REF_NAME#v}"
           cat > notes.md <<EOF
-          Anti Horizon Launcher $V for macOS and Linux, built by GitHub from this commit.
+          Anti Horizon Launcher $V for Windows, macOS and Linux, built by GitHub from this commit.
 
           - **Mac** (Apple silicon and Intel): \`Anti-Horizon-Launcher-mac.dmg\`. The first time, macOS asks you to allow it: open System Settings, Privacy & Security, and choose Open Anyway.
           - **Linux**: the \`.AppImage\` runs on any distribution; \`.deb\` is for Ubuntu, Debian and Mint, \`.rpm\` for Fedora and openSUSE.
-          - **Windows**: download it at https://anti-horizon.com.
+          - **Windows** 10 and 11: \`Anti-Horizon-Launcher-Setup.exe\`, the same file as on https://anti-horizon.com. If Windows warns about a new app, choose More info, then Run anyway.
 
           Check a download: compare it with \`SHA256SUMS.txt\`, or run \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`.
           EOF

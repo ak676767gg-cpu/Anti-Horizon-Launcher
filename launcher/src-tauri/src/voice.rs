@@ -13,7 +13,7 @@
 //
 // Discord's library is about 10 to 26 MB, so it isn't in the installer: the first time voice is used it comes from the
 // cosmetics service (signed-in launchers only), and is loaded only if its SHA-256 is one of these. A newer SDK means a
-// launcher update. While testing, AH_VOICE_SDK can name a library file to use instead.
+// launcher update. In development builds, AH_VOICE_SDK can name a library file to use instead.
 //
 // Everything the SDK does happens on one thread of its own: commands go in through a channel, its callbacks are run
 // there (Discord_RunCallbacks) and turned into events.
@@ -259,6 +259,7 @@ async fn start(app: &AppHandle) -> Result<(), String> {
 }
 
 async fn library() -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
     if let Some(p) = std::env::var_os("AH_VOICE_SDK") {
         return Ok(PathBuf::from(p));
     }

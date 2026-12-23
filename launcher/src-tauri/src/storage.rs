@@ -112,9 +112,18 @@ pub fn storage_usage() -> Value {
     })
 }
 
+/// What a clean-up did: the bytes freed, and how many files or folders couldn't be cleared.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleaned {
+    freed: u64,
+    left: usize,
+}
+
 /// Clears one kind of thing ("logs", "cache" or "versions") into the Recycle Bin or Trash; returns the bytes freed.
 #[tauri::command(async)]
-pub fn storage_clean(what: String) -> Result<u64, String> {
+pub fn storage_clean(what: String) -> Result<Cleaned, String> {
+    let _hold = crate::mc::hold_installs().ok_or("A version is being set up. Try again when it's done.")?;
     let list: Vec<Instance> = list_instances().into_iter().map(|v| v.inst().clone()).collect();
     if list.iter().any(|i| crate::mc::is_running(&i.id)) && what != "cache" {
         return Err("Close Minecraft first.".into());
@@ -130,12 +139,14 @@ pub fn storage_clean(what: String) -> Result<u64, String> {
         "versions" => unused_versions(&list),
         _ => return Err("Nothing to clear there.".into()),
     };
-    let mut freed = 0;
+    let mut done = Cleaned::default();
     for t in targets {
         let n = size_of(&t);
         if crate::mc::to_recycle_bin(&t).is_ok() {
-            freed += n;
+            done.freed += n;
+        } else {
+            done.left += 1;
         }
     }
-    Ok(freed)
+    Ok(done)
 }

@@ -5,19 +5,21 @@
 // launcher gets it from Mojang, signs the service's one-time challenge with the private key, and sends the
 // certificate (the public key, with Mojang's signature saying whose it is) and that signature. The service checks
 // both without asking Mojang anything. Your Minecraft token only ever goes to Mojang, and the private key never
-// leaves this PC. The service's own token (it can change your cosmetics, nothing else) is kept for 30 days in the
-// launcher's folder.
+// leaves this PC. The service's own token (cosmetics, friends, chat and the store, never your Minecraft account) lasts
+// 30 days, is saved like the accounts are, and goes when the account is signed out.
 //
 // After a change the launcher also writes ~/.anti-horizon/cosmetics-me.json, which the client mod watches, so the
 // new look shows in a game that's already open within a couple of seconds.
 //
 // Capes are free. Wings and head pieces are free, unlocked by a community goal, or bought in the store at
 // anti-horizon.com/store: the service only lets an account wear a paid one it owns, and says which it owns.
-use crate::net::client;
-use crate::store::{e, read_json, root, write_json};
+use crate::net::{bytes_of, client, json_of};
+use crate::store::{e, read_json, root, write_json, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 const SERVICE: &str = "https://cosmetics.anti-horizon.com";
 const CERTIFICATES: &str = "https://api.minecraftservices.com/player/certificates";
@@ -110,16 +112,60 @@ struct Token {
     expires: u64,
 }
 
-fn tokens_path() -> std::path::PathBuf {
-    root().join("cosmetics-tokens.json")
+/// Held while the saved tokens are read, changed and saved.
+static TOKENS: Mutex<()> = Mutex::new(());
+/// The most the service sends in one file (the client mod and the voice library are both far smaller).
+const FILE_MAX: usize = 128 << 20;
+
+fn tokens_path() -> PathBuf {
+    root().join("cosmetics-tokens.dat")
+}
+
+fn load_tokens() -> HashMap<String, Token> {
+    let sealed = crate::auth::load_sealed(&tokens_path()).and_then(|raw| serde_json::from_slice(&raw).ok());
+    // Launchers before 0.9.1 kept them unencrypted.
+    sealed.or_else(|| read_json(&root().join("cosmetics-tokens.json"))).unwrap_or_default()
+}
+
+fn change_tokens(f: impl FnOnce(&mut HashMap<String, Token>)) -> Result<(), String> {
+    let _one = TOKENS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut all = load_tokens();
+    f(&mut all);
+    crate::auth::save_sealed(&tokens_path(), &serde_json::to_vec(&all).map_err(e)?)?;
+    let _ = std::fs::remove_file(root().join("cosmetics-tokens.json"));
+    Ok(())
+}
+
+fn plain(uuid: &str) -> String {
+    uuid.replace('-', "").to_lowercase()
+}
+
+/// The file the client mod reads its token from.
+fn service_file() -> PathBuf {
+    crate::platform::home().join(".anti-horizon").join("service.json")
+}
+
+/// Signs an account out of the service: its token goes from this PC, and the service stops taking it.
+pub(crate) fn forget(uuid: &str) {
+    let mut old = None;
+    let _ = change_tokens(|all| old = all.remove(uuid));
+    let shared = read_json::<Value>(&service_file());
+    if shared.is_some_and(|v| v.get("uuid").and_then(Value::as_str) == Some(plain(uuid).as_str())) {
+        let _ = std::fs::remove_file(service_file());
+    }
+    if let Some(t) = old {
+        tauri::async_runtime::spawn(async move {
+            let _ = client().post(format!("{}/v1/logout", service())).bearer_auth(t.token).send().await;
+        });
+    }
 }
 
 /// A service token for this account: the saved one while it has a day left, else a new sign-in.
 async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fail> {
-    let mut saved: HashMap<String, Token> = read_json(&tokens_path()).unwrap_or_default();
     if !fresh {
-        if let Some(t) = saved.get(&account.uuid) {
+        if let Some(t) = load_tokens().get(&account.uuid) {
             if t.expires > crate::mc::now() + 86_400 {
+                crate::console::hide(&t.token);
                 return Ok(t.token.clone());
             }
         }
@@ -131,7 +177,7 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fa
     if !start.status().is_success() {
         return Err(Fail::Offline(format!("The cosmetics service had a problem (HTTP {}).", start.status().as_u16())));
     }
-    let start: Value = start.json().await.map_err(offline)?;
+    let start: Value = json_of(start).await.map_err(Fail::Offline)?;
     let challenge = start.get("challenge").and_then(Value::as_str).ok_or_else(|| refused("The cosmetics service didn't answer properly."))?;
 
     // The account's player certificate, from Mojang.
@@ -148,7 +194,7 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fa
             got.status().as_u16()
         )));
     }
-    let cert: Value = got.json().await.map_err(offline)?;
+    let cert: Value = json_of(got).await.map_err(Fail::Offline)?;
     let text = |path: &[&str]| path.iter().try_fold(&cert, |v, k| v.get(*k)).and_then(Value::as_str);
     let (Some(private), Some(public), Some(key_signature), Some(expires_at)) =
         (text(&["keyPair", "privateKey"]), text(&["keyPair", "publicKey"]), text(&["publicKeySignatureV2"]), text(&["expiresAt"]))
@@ -157,7 +203,7 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fa
     };
 
     // The challenge, signed with the private key, in words that can't mean anything anywhere else.
-    let uuid = account.uuid.replace('-', "").to_lowercase();
+    let uuid = plain(&account.uuid);
     let pair = unbase64(&pem_body(private))
         .and_then(|der| ring::signature::RsaKeyPair::from_pkcs8(&der).ok())
         .ok_or_else(|| refused("Mojang's player key couldn't be read."))?;
@@ -183,7 +229,7 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fa
     if status.is_server_error() {
         return Err(Fail::Offline(format!("The cosmetics service had a problem (HTTP {}).", status.as_u16())));
     }
-    let v: Value = done.json().await.map_err(offline)?;
+    let v: Value = json_of(done).await.map_err(Fail::Offline)?;
     if !status.is_success() {
         let why = v.get("error").and_then(Value::as_str).unwrap_or("it said no");
         return Err(Fail::Refused(format!("The cosmetics service couldn't confirm your account: {why}.")));
@@ -192,8 +238,14 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fa
         token: v.get("token").and_then(Value::as_str).ok_or_else(|| refused("No token came back."))?.to_string(),
         expires: v.get("expires").and_then(Value::as_u64).unwrap_or(0),
     };
-    saved.insert(account.uuid.clone(), t.clone());
-    write_json(&tokens_path(), &saved).map_err(Fail::Offline)?;
+    crate::console::hide(&t.token);
+    // Signed out while this was on its way: nothing is kept.
+    if cfg!(test) || crate::auth::added(&account.uuid) {
+        change_tokens(|all| {
+            all.insert(account.uuid.clone(), t.clone());
+        })
+        .map_err(Fail::Offline)?;
+    }
     Ok(t.token)
 }
 
@@ -214,10 +266,10 @@ async fn signed(account: &crate::auth::Account, method: reqwest::Method, body: O
             return Err(Fail::Offline(format!("The cosmetics service had a problem (HTTP {}).", res.status().as_u16())));
         }
         if !res.status().is_success() {
-            let msg = res.json::<Value>().await.ok().and_then(|v| v.get("error").and_then(Value::as_str).map(String::from));
+            let msg = json_of::<Value>(res).await.ok().and_then(|v| v.get("error").and_then(Value::as_str).map(String::from));
             return Err(Fail::Refused(msg.unwrap_or_else(|| "The cosmetics service said no.".into())));
         }
-        let v: Value = res.json().await.map_err(|err| Fail::Offline(e(err)))?;
+        let v: Value = json_of(res).await.map_err(Fail::Offline)?;
         let owned = v.get("owned").cloned().unwrap_or_else(|| json!([]));
         let look = serde_json::from_value(v).map_err(|err| Fail::Offline(e(err)))?;
         return Ok((look, owned));
@@ -241,7 +293,7 @@ pub(crate) async fn call(method: reqwest::Method, path: &str, body: Option<Value
         if status.as_u16() == 401 && attempt == 0 {
             continue;
         }
-        let v: Value = res.json().await.unwrap_or(Value::Null);
+        let v: Value = json_of(res).await.unwrap_or(Value::Null);
         if !status.is_success() {
             return Err(v.get("error").and_then(Value::as_str).map(String::from).unwrap_or_else(|| format!("The Anti Horizon service said no (HTTP {}).", status.as_u16())));
         }
@@ -264,29 +316,30 @@ pub(crate) async fn fetch_bytes(path: &str) -> Result<Vec<u8>, String> {
         if !res.status().is_success() {
             return Err(format!("The Anti Horizon service said no (HTTP {}).", res.status().as_u16()));
         }
-        return res.bytes().await.map(|b| b.to_vec()).map_err(e);
+        return bytes_of(res, FILE_MAX).await;
     }
     Err("The Anti Horizon service didn't accept the sign-in.".into())
 }
 
 /// Hands the client mod a service token for this account (~/.anti-horizon/service.json), so its Presets tab can
-/// change your cosmetics and it can tell friends which server you're on. The token can do nothing else. Quietly
-/// does nothing when the service can't be reached.
+/// change your cosmetics and it can tell friends which server you're on. It's the launcher's own token. Quietly does
+/// nothing when the service can't be reached.
 pub(crate) async fn share_token(account: &crate::auth::Account) {
-    let path = crate::platform::home().join(".anti-horizon").join("service.json");
     let Ok(t) = token(account, false).await else { return };
-    let saved: HashMap<String, Token> = read_json(&tokens_path()).unwrap_or_default();
-    let expires = saved.get(&account.uuid).map(|x| x.expires).unwrap_or(0);
+    if !crate::auth::added(&account.uuid) {
+        return;
+    }
+    let expires = load_tokens().get(&account.uuid).map(|x| x.expires).unwrap_or(0);
     let share = crate::store::load_settings().friends_presence;
-    let uuid = account.uuid.replace('-', "").to_lowercase();
-    let _ = write_json(&path, &json!({ "uuid": uuid, "token": t, "expires": expires, "shareServer": share }));
+    let v = json!({ "uuid": plain(&account.uuid), "token": t, "expires": expires, "shareServer": share });
+    let _ = write_private(&service_file(), v.to_string().as_bytes());
 }
 
 /// What the store says about each wing and head piece (public, no sign-in).
 async fn store_items() -> Value {
     let res = client().get(format!("{}/v1/store", service())).send().await;
     match res {
-        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or(Value::Null),
+        Ok(r) if r.status().is_success() => json_of::<Value>(r).await.unwrap_or(Value::Null),
         _ => Value::Null,
     }
 }
@@ -389,8 +442,7 @@ mod tests {
             let paid = Look { wings: Some("phoenix".into()), ..Default::default() };
             assert!(matches!(signed(&account, reqwest::Method::PUT, Some(&paid)).await, Err(Fail::Refused(_))));
             // A saved token is used again without signing in.
-            let saved: HashMap<String, Token> = read_json(&tokens_path()).unwrap();
-            assert!(saved.contains_key(&account.uuid));
+            assert!(load_tokens().contains_key(&account.uuid));
             let none = Look::default();
             assert_eq!(ok(signed(&account, reqwest::Method::PUT, Some(&none)).await), none);
         });

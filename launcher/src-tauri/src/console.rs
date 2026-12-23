@@ -12,6 +12,53 @@ use tauri::{AppHandle, Emitter};
 /// How many lines the console keeps per instance; older ones are still in the log file.
 const KEEP: usize = 5000;
 
+/// The longest one line can be; the rest of it is skipped.
+const LINE_MAX: u64 = 1 << 20;
+/// The most one run writes to its log file.
+const FILE_MAX: usize = 100 << 20;
+
+/// Sign-in tokens of this run, which never belong in a log people share.
+static HIDDEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn hide(token: &str) {
+    let mut all = HIDDEN.lock().unwrap_or_else(|p| p.into_inner());
+    if token.len() >= 16 && !all.iter().any(|t| t == token) {
+        all.push(token.to_string());
+    }
+}
+
+pub fn masked(text: &str) -> String {
+    let all = HIDDEN.lock().unwrap_or_else(|p| p.into_inner());
+    all.iter().fold(text.to_string(), |text, token| if text.contains(token.as_str()) { text.replace(token.as_str(), "(sign-in hidden)") } else { text })
+}
+
+/// Reads one line, up to LINE_MAX of it. False at the end.
+fn next_line(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result<bool> {
+    buf.clear();
+    if reader.by_ref().take(LINE_MAX).read_until(b'\n', buf)? == 0 {
+        return Ok(false);
+    }
+    if buf.len() as u64 == LINE_MAX && !buf.ends_with(b"\n") {
+        loop {
+            let (skip, end) = {
+                let more = reader.fill_buf()?;
+                match more.iter().position(|b| *b == b'\n') {
+                    Some(i) => (i + 1, true),
+                    None => (more.len(), more.is_empty()),
+                }
+            };
+            reader.consume(skip);
+            if end {
+                break;
+            }
+        }
+        // The cut could be in the middle of a token.
+        buf.truncate(buf.len() - 8192);
+        buf.extend_from_slice(b" ... (line cut)");
+    }
+    Ok(true)
+}
+
 static LOGS: Mutex<Vec<(String, VecDeque<String>)>> = Mutex::new(Vec::new());
 
 fn with_log<R>(id: &str, f: impl FnOnce(&mut VecDeque<String>) -> R) -> R {
@@ -70,11 +117,10 @@ pub fn pipe(app: &AppHandle, id: &str, child: &mut std::process::Child, file: Fi
             let mut events = XmlEvents::default();
             let mut buf = Vec::new();
             loop {
-                buf.clear();
-                match reader.read_until(b'\n', &mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        let line = String::from_utf8_lossy(&buf);
+                match next_line(&mut reader, &mut buf) {
+                    Ok(false) | Err(_) => break,
+                    Ok(true) => {
+                        let line = masked(&String::from_utf8_lossy(&buf));
                         for out in events.feed(line.trim_end_matches(['\r', '\n'])) {
                             if tx.send(out).is_err() {
                                 return;
@@ -90,10 +136,17 @@ pub fn pipe(app: &AppHandle, id: &str, child: &mut std::process::Child, file: Fi
     std::thread::spawn(move || {
         let mut file = file;
         let mut batch: Vec<String> = Vec::new();
+        let mut written = 0usize;
         loop {
             let done = match rx.recv_timeout(Duration::from_millis(120)) {
                 Ok(line) => {
-                    let _ = writeln!(file, "{line}");
+                    if written < FILE_MAX {
+                        let _ = writeln!(file, "{line}");
+                        written += line.len() + 1;
+                        if written >= FILE_MAX {
+                            let _ = writeln!(file, "[Launcher] This log is full. The console still shows new lines.");
+                        }
+                    }
                     batch.push(line);
                     if batch.len() < 500 {
                         continue;
@@ -174,7 +227,28 @@ fn clock() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::XmlEvents;
+    use super::{hide, masked, next_line, XmlEvents, LINE_MAX};
+
+    #[test]
+    fn tokens_are_hidden() {
+        hide("a-very-secret-token-1234");
+        assert_eq!(masked("--accessToken a-very-secret-token-1234 --x"), "--accessToken (sign-in hidden) --x");
+        hide("");
+        assert_eq!(masked("plain"), "plain");
+    }
+
+    #[test]
+    fn endless_lines_are_cut() {
+        let mut text = vec![b'a'; LINE_MAX as usize * 3];
+        text.extend_from_slice(b"\nnext\n");
+        let mut reader = std::io::BufReader::new(&text[..]);
+        let mut buf = Vec::new();
+        assert!(next_line(&mut reader, &mut buf).unwrap());
+        assert!(buf.len() < LINE_MAX as usize && buf.ends_with(b"(line cut)"));
+        assert!(next_line(&mut reader, &mut buf).unwrap());
+        assert_eq!(buf, b"next\n");
+        assert!(!next_line(&mut reader, &mut buf).unwrap());
+    }
 
     #[test]
     fn xml_events_become_lines() {

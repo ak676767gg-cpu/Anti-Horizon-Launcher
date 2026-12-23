@@ -159,10 +159,10 @@ mod tests {
     fn versions_come_from_the_jar() {
         let jar = super::CLIENT_JAR;
         assert!(!super::minecraft_ranges(jar).is_empty());
-        for v in ["1.21.7", "1.21.8", "1.21.10", "1.21.11", "26.1", "26.3", "26.4", "26.4.1"] {
+        for v in ["1.21", "1.21.6", "1.21.8", "1.21.10", "1.21.11", "26.1", "26.3", "26.4", "26.4.1"] {
             assert!(super::supported_by(jar, v), "{v}");
         }
-        for v in ["1.21.6", "1.20.1", "26.5", "26.4-pre-1", "26.5-snapshot-1", "1.21"] {
+        for v in ["1.20.6", "1.20.1", "26.5", "26.4-pre-1", "26.5-snapshot-1"] {
             assert!(!super::supported_by(jar, v), "{v}");
         }
     }

@@ -1137,13 +1137,14 @@ function safeHtml(html) {
 // Enough Markdown for mod pages: headings, lists, quotes, code, tables, rules, links, images, emphasis. HTML in the
 // text is left for safeHtml() to clean.
 function markdown(src) {
-  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const address = (s) => s.replace(/"/g, "%22").replace(/</g, "%3C");
   const inline = (s) => {
     const codes = [];
     s = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(esc(c)) - 1}\u0000`);
     s = s
-      .replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_, alt, url) => `<img alt="${esc(alt)}" src="${url}">`)
-      .replace(/\[([^\]]+)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, '<a href="$2">$1</a>')
+      .replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_, alt, url) => `<img alt="${esc(alt)}" src="${address(url)}">`)
+      .replace(/\[([^\]]+)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_, words, url) => `<a href="${address(url)}">${words}</a>`)
       .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a, b) => `<strong>${a ?? b}</strong>`)
       .replace(/(^|[^*\w])\*([^*\n]+)\*(?![\w*])/g, "$1<em>$2</em>")
       .replace(/(^|[\s(>])_([^_\n]+)_(?=$|[\s).,;:!?<])/g, "$1<em>$2</em>")
@@ -1289,6 +1290,7 @@ async function installHit(hit) {
     if (more?.added?.length) files.push(...more.added);
     const extra = files.length - 1;
     toast(extra > 0 ? `Installed ${hit.title} and ${extra} mod${extra === 1 ? "" : "s"} it needs.` : `Installed ${hit.title}.`, "good");
+    if (more?.unknown?.length) toast(`Your mods also need ${more.unknown.join(", ")}, which isn't on Modrinth. Add it yourself, or the game may not start.`, "bad");
     await loadInstalled();
     renderInstalled();
   } catch (err) {
@@ -3960,6 +3962,7 @@ function renderShare(box) {
     h("p", { class: "lede" }, `Saves this version as a .mrpack file in your Downloads: ${versionLine(inst)}${mods ? `, with its ${mods} mod${mods === 1 ? "" : "s"}` : ""}. Send the file to a friend; in the Anti Horizon Launcher they press Import .mrpack on the Play page (the Modrinth app opens it too) and get the same game.`),
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: ins.exportConfig, onchange: (ev) => (ins.exportConfig = ev.target.checked) }),
       h("span", {}, "Include settings: the config folder, video options and server list")),
+    h("p", { class: "share-note" }, "Some mods keep passwords or sign-ins in the config folder, and your friend would see your servers. Untick it if you're not sure."),
     h("button", { class: "btn btn-gold btn-lg", disabled: ins.exporting, onclick: () => exportPack(box) }, icon("download"), ins.exporting ? "Saving" : "Export .mrpack"),
     h("p", { class: "share-note" }, "Worlds aren't included. Mods from Modrinth are listed by their download link; anything else goes inside the file."),
     shareCodeBox(box)));
@@ -4996,8 +4999,9 @@ async function renderStorage() {
     h("div", {}, h("span", { class: "label" }, `${label}: ${size(n)}`), h("p", {}, note)),
     h("button", { class: "btn btn-line", disabled: n === 0, onclick: async () => {
       try {
-        const freed = await invoke("storage_clean", { what });
-        toast(`Freed ${size(freed)}. It's in the ${BIN}.`, "good");
+        const { freed, left } = await invoke("storage_clean", { what });
+        if (freed || !left) toast(`Freed ${size(freed)}. It's in the ${BIN}.`, "good");
+        if (left) toast(`${left} ${left === 1 ? "item" : "items"} couldn't be cleared. Something may still be using ${left === 1 ? "it" : "them"}.`, "bad");
       } catch (err) {
         fail(err);
       }

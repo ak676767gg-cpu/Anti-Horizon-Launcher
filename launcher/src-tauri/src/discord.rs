@@ -34,6 +34,11 @@ fn open() -> Option<Pipe> {
                 // Discord installed as a Flatpak or a Snap keeps its socket one folder down.
                 for sub in ["", "app/com.discordapp.Discord/", "snap.discord/"] {
                     let path = format!("{}/{sub}discord-ipc-{i}", dir.trim_end_matches('/'));
+                    // /tmp is everyone's: only a socket this user made can be their Discord.
+                    let mine = std::fs::metadata(&path).is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == unsafe { libc::getuid() });
+                    if !mine {
+                        continue;
+                    }
                     if let Ok(s) = std::os::unix::net::UnixStream::connect(&path) {
                         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                         return Some(s);

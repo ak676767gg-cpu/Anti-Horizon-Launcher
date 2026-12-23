@@ -21,7 +21,7 @@
 .art-shade{background:linear-gradient(180deg,rgba(5,6,9,.9),rgba(5,6,9,.62) 9%,rgba(5,6,9,.14) 25%,transparent 38%),linear-gradient(0deg,rgba(5,6,9,.94),rgba(5,6,9,.78) 18%,rgba(5,6,9,.36) 36%,transparent 54%),linear-gradient(90deg,rgba(5,6,9,.5),rgba(5,6,9,.2) 32%,transparent 54%)}
 /* Where the character stands: far enough left that wide wings stay clear of the shelves beside it. */
 :root{--you:max(23vw,min(28.5vw,47vw - 36.5vh - 4px))}
-.you{position:absolute;top:3vh;left:calc(var(--you) - 47vh);opacity:0;transition:opacity .3s ease;pointer-events:none}
+.you{position:absolute;top:-5vh;left:calc(var(--you) - 56vh);opacity:0;transition:opacity .3s ease;pointer-events:none}
 [data-view="wardrobe"] .you.on{opacity:1}
 .you canvas{display:block;width:100%;height:100%}
 
@@ -140,7 +140,7 @@ dialog.fr-drawer::backdrop{background:rgba(0,0,0,.45)}
 .fr-drawer .fr-dot{width:34px;height:34px;background:var(--block);color:var(--bone);font-size:15px}
 .fr-drawer .is-on .fr-dot{background:var(--mint);color:var(--void)}
 .fr-drawer .fr-text strong{font-size:14px}
-.fr-drawer .fr-text small{color:var(--soft);font-size:12.5px}
+.fr-drawer .fr-text small{color:var(--soft);font-size:12.5px;line-height:1.35;white-space:normal;overflow-wrap:anywhere}
 .fr-drawer .fr-foot{display:grid;gap:8px;padding-top:14px;border-top:1px solid var(--line)}
 .fr-drawer .fr-foot label{font-size:13.5px;font-weight:500}
 .fr-drawer .fr-hint{margin:0}

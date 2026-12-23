@@ -47,6 +47,12 @@ static STOPPED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// One install at a time, so two instances of the same version never write the same file together.
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Holds back installs and launches while shared files are cleared. None while one is going on.
+pub(crate) fn hold_installs() -> Option<tokio::sync::MutexGuard<'static, ()>> {
+    let hold = INSTALL.try_lock().ok()?;
+    BUSY.lock().unwrap().is_empty().then_some(hold)
+}
+
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -650,6 +656,11 @@ fn libraries(v: &Value) -> Result<Vec<Lib>, String> {
     Ok(out)
 }
 
+/// An asset's SHA-1, which is also its file name in the store.
+fn asset_hash(obj: &Value) -> Option<String> {
+    Some(text(obj, "hash")).filter(|h| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 async fn asset_jobs(v: &Value, jobs: &mut Vec<Job>) -> Result<(String, Value), String> {
     let ai = v.get("assetIndex").ok_or("This version has no asset list.")?;
     let id = opt(ai, "id").unwrap_or_else(|| "legacy".into());
@@ -661,10 +672,7 @@ async fn asset_jobs(v: &Value, jobs: &mut Vec<Job>) -> Result<(String, Value), S
     let index: Value = read_json(&path).ok_or("The asset list couldn't be read.")?;
     let objects = root().join("assets").join("objects");
     for obj in index.get("objects").and_then(Value::as_object).into_iter().flat_map(|m| m.values()) {
-        let hash = text(obj, "hash");
-        if hash.len() < 3 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            continue;
-        }
+        let Some(hash) = asset_hash(obj) else { continue };
         let pre = &hash[..2];
         jobs.push(Job {
             url: format!("{RESOURCES}{pre}/{hash}"),
@@ -826,10 +834,7 @@ fn unpack_natives(jar: &Path, dir: &Path, exclude: &[String]) -> Result<(), Stri
 fn copy_assets(index: &Value, to: &Path) -> Result<(), String> {
     let objects = root().join("assets").join("objects");
     for (rel, obj) in index.get("objects").and_then(Value::as_object).into_iter().flatten() {
-        let hash = text(obj, "hash");
-        if hash.len() < 3 {
-            continue;
-        }
+        let Some(hash) = asset_hash(obj) else { continue };
         let out = to.join(safe_rel(rel)?);
         if out.exists() {
             continue;
@@ -954,12 +959,18 @@ async fn loader_profile(inst: &Instance) -> Result<String, String> {
     Ok(id)
 }
 
+/// The most one list inside an installer or a modpack may be.
+const ENTRY_MAX: u64 = 64 << 20;
+
 pub(crate) fn zip_entry(jar: &Path, name: &str) -> Result<Vec<u8>, String> {
     let file = std::fs::File::open(jar).map_err(e)?;
     let mut zip = zip::ZipArchive::new(file).map_err(e)?;
-    let mut entry = zip.by_name(name).map_err(|_| format!("{name} is missing from the installer."))?;
+    let entry = zip.by_name(name).map_err(|_| format!("{name} is missing from the installer."))?;
     let mut buf = Vec::new();
-    entry.read_to_end(&mut buf).map_err(e)?;
+    entry.take(ENTRY_MAX + 1).read_to_end(&mut buf).map_err(e)?;
+    if buf.len() as u64 > ENTRY_MAX {
+        return Err(format!("{name} is far too big to be real."));
+    }
     Ok(buf)
 }
 
@@ -972,16 +983,18 @@ async fn missing_generated(id: &str) -> Result<bool, String> {
 /// Forge and NeoForge patch the game with their own installer, run headless into the launcher's folder.
 async fn forge_install(app: &AppHandle, inst: &Instance, java: &Path) -> Result<String, String> {
     let v = safe_name(&inst.loader_version)?.to_string();
+    let name = if inst.loader == "forge" { "Forge" } else { "NeoForge" };
     let url = match inst.loader.as_str() {
         "forge" => format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{v}/forge-{v}-installer.jar"),
         _ if v.starts_with("1.20.1-") => format!("https://maven.neoforged.net/releases/net/neoforged/forge/{v}/forge-{v}-installer.jar"),
         _ => format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{v}/neoforge-{v}-installer.jar"),
     };
     let jar = root().join("cache").join("installers").join(format!("{}-{v}-installer.jar", inst.loader));
-    let job = Job { url, path: jar.clone(), sha1: None, size: None };
-    if !net::present(&job) {
+    // It's a program, so it only runs when it is the file its makers published, a copy kept from last time too.
+    let want = net::published_sha1(&url).await?.ok_or_else(|| format!("{name} publishes no checksum for {v}, so its installer wasn't run. Pick another {name} version."))?;
+    if !std::fs::read(&jar).is_ok_and(|b| net::sha1_hex(&b) == want) {
         progress(app, &inst.id, "Downloading the installer", 0, 0);
-        net::fetch(&job).await?;
+        net::fetch(&Job { url, path: jar.clone(), sha1: Some(want), size: None }).await?;
     }
     let profile: Value = serde_json::from_slice(&zip_entry(&jar, "version.json")?).map_err(e)?;
     let id = opt(&profile, "id").ok_or("The installer has no version id.")?;
@@ -995,7 +1008,6 @@ async fn forge_install(app: &AppHandle, inst: &Instance, java: &Path) -> Result<
     if !profiles.exists() {
         std::fs::write(&profiles, b"{\"profiles\":{}}").map_err(e)?;
     }
-    let name = if inst.loader == "forge" { "Forge" } else { "NeoForge" };
     progress(app, &inst.id, &format!("Running the {name} installer"), 0, 0);
     let (java, target) = (java.to_path_buf(), root());
     let output = tauri::async_runtime::spawn_blocking(move || {
@@ -1166,6 +1178,7 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
         let account = account.clone();
         tauri::async_runtime::spawn(async move { crate::cosmetics::share_token(&account).await });
     }
+    console::hide(&account.mc_token);
     console::reset(app, id);
     console::note(app, id, &format!("Getting {} ready", inst.name));
     if offline {

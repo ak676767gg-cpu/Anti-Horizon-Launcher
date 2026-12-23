@@ -1,5 +1,5 @@
-// Downloads: one shared HTTP client (kept-alive connections), many files at once, every file checked against its
-// SHA-1 when it arrives and written through a .part file, so a broken download never looks finished.
+// Downloads: one shared HTTP client (https only, kept-alive connections), many files at once, every file checked against
+// its SHA-1 when it arrives and written through a .part file, so a broken download never looks finished.
 use crate::store::e;
 use futures::{stream, StreamExt};
 use sha1::{Digest, Sha1};
@@ -11,6 +11,10 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 const PARALLEL: usize = 48;
+/// The most a file may be when its list doesn't say how big it is.
+const UNSIZED_MAX: u64 = 4 << 30;
+/// The most a JSON answer may be: the biggest real ones are a few MB.
+const JSON_MAX: usize = 64 << 20;
 
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -18,6 +22,8 @@ pub fn client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .user_agent(concat!("AntiHorizonLauncher/", env!("CARGO_PKG_VERSION"), " (+https://anti-horizon.com)"))
             .pool_max_idle_per_host(PARALLEL)
+            // The development copy also talks to test servers on this PC.
+            .https_only(cfg!(not(debug_assertions)))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(600))
             .build()
@@ -67,7 +73,52 @@ pub async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, St
     if !status.is_success() {
         return Err(format!("{} answered {status}", host(url)));
     }
-    resp.json::<T>().await.map_err(e)
+    json_of(resp).await
+}
+
+/// A whole answer in memory, up to `max` bytes.
+pub async fn bytes_of(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(e)? {
+        if out.len() + chunk.len() > max {
+            return Err(format!("{} sent more than it should", host(resp.url().as_str())));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+pub async fn json_of<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, String> {
+    serde_json::from_slice(&bytes_of(resp, JSON_MAX).await?).map_err(e)
+}
+
+/// Old version lists still say http:// for servers that answer on https:// too.
+fn secure(url: &str) -> String {
+    let here = cfg!(debug_assertions) && matches!(host(url).split(':').next(), Some("127.0.0.1" | "localhost"));
+    match url.strip_prefix("http://") {
+        Some(rest) if !here => format!("https://{rest}"),
+        _ => url.to_string(),
+    }
+}
+
+/// The first word of a .sha1 file, when it is a SHA-1.
+fn sha1_word(text: &str) -> Option<String> {
+    let word = text.split_whitespace().next()?;
+    (word.len() == 40 && word.bytes().all(|b| b.is_ascii_hexdigit())).then(|| word.to_ascii_lowercase())
+}
+
+/// The SHA-1 a Maven server (Forge, NeoForge, Fabric, Quilt, Mojang) publishes next to a file. None when it has none.
+pub async fn published_sha1(url: &str) -> Result<Option<String>, String> {
+    let url = format!("{}.sha1", secure(url));
+    let resp = client().get(&url).send().await.map_err(|err| why(err, host(&url)))?;
+    let status = resp.status();
+    if status.is_client_error() && status.as_u16() != 429 {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!("{} answered {status}", host(&url)));
+    }
+    Ok(sha1_word(&String::from_utf8_lossy(&bytes_of(resp, 64 << 10).await?)))
 }
 
 #[derive(Clone, Debug)]
@@ -104,7 +155,14 @@ pub fn present(job: &Job) -> bool {
 /// Streams to disk through a .part file, hashing as it goes, so even Java's 100 MB modules file never sits in
 /// memory whole.
 async fn fetch_once(job: &Job) -> Result<(), String> {
-    let mut resp = client().get(&job.url).send().await.map_err(|err| why(err, host(&job.url)))?;
+    let url = secure(&job.url);
+    // A library whose list has no hash for it: its server publishes one.
+    let want = match &job.sha1 {
+        None if url.ends_with(".jar") => published_sha1(&url).await?,
+        known => known.clone(),
+    };
+    let most = job.size.unwrap_or(UNSIZED_MAX);
+    let mut resp = client().get(&url).send().await.map_err(|err| why(err, host(&url)))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
@@ -116,13 +174,18 @@ async fn fetch_once(job: &Job) -> Result<(), String> {
     let mut hasher = Sha1::new();
     let mut written = 0u64;
     while let Some(chunk) = resp.chunk().await.map_err(e)? {
-        hasher.update(&chunk);
         written += chunk.len() as u64;
+        if written > most {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err("bigger than it should be".into());
+        }
+        hasher.update(&chunk);
         file.write_all(&chunk).await.map_err(e)?;
     }
     file.flush().await.map_err(e)?;
     drop(file);
-    let good = job.sha1.as_ref().map_or(true, |want| &hex(&hasher.finalize()) == want) && job.size.map_or(true, |size| size == written);
+    let good = want.map_or(true, |want| hex(&hasher.finalize()).eq_ignore_ascii_case(&want)) && job.size.map_or(true, |size| size == written);
     if !good {
         let _ = tokio::fs::remove_file(&part).await;
         return Err("checksum mismatch".into());
@@ -183,4 +246,80 @@ where
         }
     }
     failed.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn plain_http_becomes_https() {
+        assert_eq!(secure("http://files.minecraftforge.net/maven/a.jar"), "https://files.minecraftforge.net/maven/a.jar");
+        assert_eq!(secure("https://maven.fabricmc.net/a.jar"), "https://maven.fabricmc.net/a.jar");
+        assert_eq!(secure("http://127.0.0.1.example.com/a.jar"), "https://127.0.0.1.example.com/a.jar");
+    }
+
+    #[test]
+    fn reads_published_checksums() {
+        let sum = "7eaa23079ac1569963e488054db124c7eb984f05";
+        assert_eq!(sha1_word(&format!("{sum}\n")).as_deref(), Some(sum));
+        assert_eq!(sha1_word(&format!("{}  fabric-loader.jar", sum.to_uppercase())).as_deref(), Some(sum));
+        assert_eq!(sha1_word("<html>not found</html>"), None);
+        assert_eq!(sha1_word(""), None);
+    }
+
+    /// A little web server on this PC: every path it knows, until the test ends.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for conn in server.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && conn.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or_default();
+                let (status, body) = match files.iter().find(|(p, _)| *p == path) {
+                    Some((_, body)) => ("200 OK", body.clone()),
+                    None => ("404 Not Found", Vec::new()),
+                };
+                let _ = write!(conn, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = conn.write_all(&body);
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[test]
+    fn checks_files_against_what_the_server_publishes() {
+        let good = b"a library".to_vec();
+        let base = serve(vec![
+            ("/good.jar", good.clone()),
+            ("/good.jar.sha1", sha1_hex(&good).into_bytes()),
+            ("/swapped.jar", b"something else".to_vec()),
+            ("/swapped.jar.sha1", sha1_hex(&good).into_bytes()),
+            ("/plain.jar", good.clone()),
+            ("/big.bin", vec![0; 4096]),
+        ]);
+        let dir = std::env::temp_dir().join(format!("ah-net-test-{}", std::process::id()));
+        let job = |name: &str, size| Job { url: format!("{base}/{name}"), path: dir.join(name), sha1: None, size };
+        tauri::async_runtime::block_on(async {
+            fetch_once(&job("good.jar", None)).await.unwrap();
+            assert_eq!(std::fs::read(dir.join("good.jar")).unwrap(), good);
+            assert_eq!(fetch_once(&job("swapped.jar", None)).await.unwrap_err(), "checksum mismatch");
+            assert!(!dir.join("swapped.jar").exists());
+            // Nothing published for it: kept, as before.
+            fetch_once(&job("plain.jar", None)).await.unwrap();
+            // Stops as soon as it's over the size its list gave.
+            assert_eq!(fetch_once(&job("big.bin", Some(1000))).await.unwrap_err(), "bigger than it should be");
+            assert!(!dir.join("big.bin").exists() && !dir.join("big.bin.part").exists());
+            let answer = client().get(format!("{base}/big.bin")).send().await.unwrap();
+            assert!(bytes_of(answer, 1000).await.is_err());
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -26,7 +26,7 @@ function measureDeck() {
     deck.redraw = setTimeout(() => drawStars(innerWidth, innerHeight), 120); // once the window stops being dragged
   }
   deck.size = { W, H };
-  const tall = Math.round(H * 0.94);
+  const tall = Math.round(H * 1.12); // taller than the window, with room over the head for tall hats
   $("#you").style.width = $("#you").style.height = `${tall}px`;
   youSize(tall);
   placeDeck();
@@ -443,7 +443,7 @@ function youSize(px) {
 function youStart(catalog) {
   if (you.viewer) return you.viewer;
   const canvas = $("#you canvas");
-  const v = new Preview3D.Viewer(canvas, { catalog, video: clipUrl, night: true, hands: false, spin: false, yaw: 28, pitch: 3, zoom: 1.02, target: 8 });
+  const v = new Preview3D.Viewer(canvas, { catalog, video: clipUrl, night: true, hands: false, spin: false, yaw: 28, pitch: 3, zoom: 0.81, target: 8 });
   v.home = 28;
   v.onReady = () => { you.ready = true; $("#you").classList.add("on"); };
   // Standing, not posing: they look around a little.

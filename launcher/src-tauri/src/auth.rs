@@ -5,8 +5,9 @@ use crate::net::{client, is_no_way, no_way, why};
 use crate::store::{e, root, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const DEVICE_CODE: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
@@ -17,6 +18,9 @@ const NOT_APPROVED: &str =
 
 /// Bumped to stop a sign-in that is still waiting on the browser.
 static LOGIN: AtomicU64 = AtomicU64::new(0);
+/// Held while the account file is read, changed and saved: sign-ins renew in the background while the window adds and
+/// removes accounts.
+static BOOK: Mutex<()> = Mutex::new(());
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -79,7 +83,7 @@ mod sealed {
     }
 }
 
-// The account file itself is created readable by this user only (see save).
+// The files themselves are created readable by this user only (store::write_private).
 #[cfg(not(windows))]
 mod sealed {
     pub fn seal(data: &[u8]) -> Option<Vec<u8>> {
@@ -94,43 +98,51 @@ fn book_path() -> PathBuf {
     root().join("accounts.dat")
 }
 
+fn open_book(raw: &[u8]) -> Option<Book> {
+    serde_json::from_slice(&sealed::open(raw)?).ok()
+}
+
 fn load() -> Book {
-    std::fs::read(book_path())
-        .ok()
-        .and_then(|raw| sealed::open(&raw))
-        .and_then(|plain| serde_json::from_slice(&plain).ok())
-        .unwrap_or_default()
+    std::fs::read(book_path()).ok().and_then(|raw| open_book(&raw)).unwrap_or_default()
 }
 
-fn save(book: &Book) -> Result<(), String> {
-    let plain = serde_json::to_vec(book).map_err(e)?;
-    let sealed = sealed::seal(&plain).ok_or("Windows couldn't encrypt the account file.")?;
-    let tmp = book_path().with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut file = std::fs::OpenOptions::new();
-    file.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
-    file.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, &sealed)).map_err(e)?;
-    std::fs::rename(&tmp, book_path()).map_err(e)
+/// Changes the accounts, one change at a time.
+fn change<R>(f: impl FnOnce(&mut Book) -> Result<R, String>) -> Result<R, String> {
+    change_at(&book_path(), f)
 }
 
-/// Another small file kept like accounts.dat: encrypted for this Windows user, readable by this user only elsewhere.
-pub(crate) fn save_sealed(path: &std::path::Path, plain: &[u8]) -> Result<(), String> {
-    let sealed = sealed::seal(plain).ok_or("Windows couldn't encrypt the file.")?;
-    let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut file = std::fs::OpenOptions::new();
-    file.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
-    file.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, &sealed)).map_err(e)?;
-    std::fs::rename(&tmp, path).map_err(e)
+fn change_at<R>(path: &Path, f: impl FnOnce(&mut Book) -> Result<R, String>) -> Result<R, String> {
+    let _one = BOOK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut book = match std::fs::read(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Book::default(),
+        Err(err) => return Err(format!("Couldn't open the account file ({err}). Try again.")),
+        Ok(raw) => match open_book(&raw) {
+            Some(book) => book,
+            // Damaged, or sealed for another Windows user: kept beside the new one, never written over.
+            None => {
+                std::fs::rename(path, path.with_file_name(format!("accounts-unreadable-{}.dat", crate::mc::now()))).map_err(e)?;
+                Book::default()
+            }
+        },
+    };
+    let out = f(&mut book)?;
+    save_sealed(path, &serde_json::to_vec(&book).map_err(e)?)?;
+    Ok(out)
+}
+
+/// Saves a small file for this user only: encrypted on Windows, and elsewhere readable by nobody else.
+pub(crate) fn save_sealed(path: &Path, plain: &[u8]) -> Result<(), String> {
+    crate::store::write_private(path, &sealed::seal(plain).ok_or("Windows couldn't encrypt the file.")?)
 }
 
 /// What save_sealed wrote, or None.
-pub(crate) fn load_sealed(path: &std::path::Path) -> Option<Vec<u8>> {
+pub(crate) fn load_sealed(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok().and_then(|raw| sealed::open(&raw))
+}
+
+/// Whether this account is still added: it can be signed out while something for it is on its way.
+pub(crate) fn added(uuid: &str) -> bool {
+    load().accounts.iter().any(|a| a.uuid == uuid)
 }
 
 fn views(book: &Book) -> Vec<AccountView> {
@@ -171,24 +183,27 @@ pub(crate) fn selected_name() -> String {
 
 #[tauri::command]
 pub fn select_account(uuid: String) -> Result<Vec<AccountView>, String> {
-    let mut book = load();
-    if !book.accounts.iter().any(|a| a.uuid == uuid) {
-        return Err("That account is gone.".into());
-    }
-    book.selected = uuid;
-    save(&book)?;
-    Ok(views(&book))
+    change(|book| {
+        if !book.accounts.iter().any(|a| a.uuid == uuid) {
+            return Err("That account is gone.".into());
+        }
+        book.selected = uuid;
+        Ok(views(book))
+    })
 }
 
+/// Signs an account out: its Microsoft and Minecraft sign-in go from this PC, and its cosmetics service tokens with them.
 #[tauri::command]
 pub fn remove_account(uuid: String) -> Result<Vec<AccountView>, String> {
-    let mut book = load();
-    book.accounts.retain(|a| a.uuid != uuid);
-    if book.selected == uuid {
-        book.selected = book.accounts.first().map(|a| a.uuid.clone()).unwrap_or_default();
-    }
-    save(&book)?;
-    Ok(views(&book))
+    let left = change(|book| {
+        book.accounts.retain(|a| a.uuid != uuid);
+        if book.selected == uuid {
+            book.selected = book.accounts.first().map(|a| a.uuid.clone()).unwrap_or_default();
+        }
+        Ok(views(book))
+    })?;
+    crate::cosmetics::forget(&uuid);
+    Ok(left)
 }
 
 #[derive(Serialize)]
@@ -264,12 +279,12 @@ pub async fn login_poll(device_code: String, interval: u64, expires_in: u64) -> 
         }
     };
     let account = minecraft(&access, refresh).await?;
-    let mut book = load();
-    book.accounts.retain(|a| a.uuid != account.uuid);
-    book.selected = account.uuid.clone();
-    book.accounts.push(account);
-    save(&book)?;
-    Ok(views(&book))
+    change(|book| {
+        book.accounts.retain(|a| a.uuid != account.uuid);
+        book.selected = account.uuid.clone();
+        book.accounts.push(account);
+        Ok(views(book))
+    })
 }
 
 async fn xbox(url: &str, body: Value) -> Result<Value, String> {
@@ -392,18 +407,12 @@ async fn minecraft(ms_access: &str, refresh: String) -> Result<Account, String> 
 
 /// The selected account with a Minecraft token good for the session, refreshed quietly when it is near expiry.
 pub async fn account_for_launch() -> Result<Account, String> {
-    let mut book = load();
-    let idx = book
-        .accounts
-        .iter()
-        .position(|a| a.uuid == book.selected)
-        .or(if book.accounts.is_empty() { None } else { Some(0) })
-        .ok_or("Add your Microsoft account (the account button at the top right) before playing.")?;
-    if book.accounts[idx].mc_expires > crate::mc::now() + 600 {
-        return Ok(book.accounts[idx].clone());
-    }
+    let Account { uuid, refresh_token: refresh, .. } = match in_use(&load()) {
+        None => return Err("Add your Microsoft account (the account button at the top right) before playing.".into()),
+        Some(a) if a.mc_expires > crate::mc::now() + 600 => return Ok(a),
+        Some(a) => a,
+    };
     let cid = client_id()?;
-    let refresh = book.accounts[idx].refresh_token.clone();
     let form = [("grant_type", "refresh_token"), ("client_id", cid.as_str()), ("refresh_token", refresh.as_str()), ("scope", SCOPE)];
     let resp = client().post(TOKEN).form(&form).send().await.map_err(|err| why(err, "Microsoft"))?;
     if resp.status().is_server_error() {
@@ -414,10 +423,24 @@ pub async fn account_for_launch() -> Result<Account, String> {
         return Err("Your Microsoft sign-in has expired. Sign out of the account (top right) and add it again.".into());
     };
     let fresh = minecraft(access, opt_refresh(&v).unwrap_or(refresh)).await?;
-    book.accounts[idx] = fresh.clone();
-    book.selected = fresh.uuid.clone();
-    save(&book)?;
+    change(|book| renew(book, &uuid, &fresh))?;
     Ok(fresh)
+}
+
+/// The selected account, or the first when none is.
+fn in_use(book: &Book) -> Option<Account> {
+    book.accounts.iter().find(|a| a.uuid == book.selected).or(book.accounts.first()).cloned()
+}
+
+/// Puts a renewed sign-in in the old one's place. The accounts may have changed while Microsoft answered: one that was
+/// signed out stays out, and the one picked meanwhile stays picked.
+fn renew(book: &mut Book, uuid: &str, fresh: &Account) -> Result<(), String> {
+    let old = book.accounts.iter_mut().find(|a| a.uuid == uuid).ok_or("That account was signed out.")?;
+    *old = fresh.clone();
+    if !book.accounts.iter().any(|a| a.uuid == book.selected) {
+        book.selected = fresh.uuid.clone();
+    }
+    Ok(())
 }
 
 fn opt_refresh(v: &Value) -> Option<String> {
@@ -429,11 +452,7 @@ fn opt_refresh(v: &Value) -> Option<String> {
 /// its own worlds. Microsoft or Minecraft saying no is never skipped.
 pub async fn account_to_play() -> Result<(Account, bool), String> {
     let answer = account_for_launch().await;
-    let kept = {
-        let book = load();
-        book.accounts.iter().find(|a| a.uuid == book.selected).or(book.accounts.first()).cloned()
-    };
-    to_play(answer, kept)
+    to_play(answer, in_use(&load()))
 }
 
 fn to_play(answer: Result<Account, String>, kept: Option<Account>) -> Result<(Account, bool), String> {
@@ -466,5 +485,71 @@ mod tests {
         // A real no stays a no.
         assert!(to_play(Err("Your Microsoft sign-in has expired.".into()), Some(owner.clone())).is_err());
         assert!(to_play(Err("This Microsoft account doesn't own Minecraft: Java Edition.".into()), Some(owner)).is_err());
+    }
+
+    fn account(uuid: &str, token: &str) -> Account {
+        Account { uuid: uuid.into(), name: uuid.into(), mc_token: token.into(), ..Default::default() }
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ah-auth-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn renewing_keeps_what_changed_meanwhile() {
+        // b was signed out and c picked while a's and b's sign-ins were being renewed.
+        let mut book = Book { selected: "c".into(), accounts: vec![account("a", "old"), account("c", "c")] };
+        renew(&mut book, "a", &account("a", "new")).unwrap();
+        assert!(renew(&mut book, "b", &account("b", "new")).is_err());
+        assert_eq!(book.selected, "c");
+        assert_eq!(book.accounts.iter().map(|a| (a.uuid.as_str(), a.mc_token.as_str())).collect::<Vec<_>>(), [("a", "new"), ("c", "c")]);
+        // Nothing valid picked: the one that was just used.
+        book.selected = String::new();
+        renew(&mut book, "a", &account("a", "newer")).unwrap();
+        assert_eq!(book.selected, "a");
+    }
+
+    #[test]
+    fn changes_at_the_same_time_all_count() {
+        let dir = folder("many");
+        let path = dir.join("accounts.dat");
+        std::thread::scope(|s| {
+            for i in 0..16 {
+                let path = &path;
+                s.spawn(move || {
+                    change_at(path, |b| {
+                        b.accounts.push(account(&i.to_string(), "t"));
+                        Ok(())
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(change_at(&path, |b| Ok(b.accounts.len())).unwrap(), 16);
+        // A change that's refused leaves the file as it was.
+        assert!(change_at(&path, |b| { b.accounts.clear(); Err::<(), _>("no".into()) }).is_err());
+        assert_eq!(open_book(&std::fs::read(&path).unwrap()).unwrap().accounts.len(), 16);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_kept() {
+        let dir = folder("unreadable");
+        let path = dir.join("accounts.dat");
+        std::fs::write(&path, b"not something this user sealed").unwrap();
+        change_at(&path, |b| {
+            assert!(b.accounts.is_empty());
+            b.accounts.push(account("a", "t"));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(open_book(&std::fs::read(&path).unwrap()).unwrap().accounts.len(), 1);
+        let kept: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("accounts-unreadable-")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(kept[0].path()).unwrap(), b"not something this user sealed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1066,9 +1066,22 @@ async fn cf_plan(key: &str, manifest: &Value) -> Result<Plan, String> {
     })
 }
 
+/// The most a pack may unpack to, in bytes and in files: far above real packs, far below a full disk.
+const UNPACK_MAX: u64 = 8 << 30;
+const UNPACK_FILES: usize = 100_000;
+
 /// Copies a pack's override folders (configs, resource packs, worlds) into the instance; later folders win.
 fn unpack_overrides(pack: &Path, game: &Path, folders: &[String], keep_settings: bool) -> Result<(), String> {
+    unpack_up_to(pack, game, folders, keep_settings, UNPACK_MAX)
+}
+
+fn unpack_up_to(pack: &Path, game: &Path, folders: &[String], keep_settings: bool, most: u64) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(pack).map_err(e)?).map_err(e)?;
+    let too_big = || "This modpack unpacks to far more than a modpack should, so it wasn't installed.".to_string();
+    if zip.len() > UNPACK_FILES {
+        return Err(too_big());
+    }
+    let mut left = most;
     for folder in folders {
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(e)?;
@@ -1091,7 +1104,14 @@ fn unpack_overrides(pack: &Path, game: &Path, folders: &[String], keep_settings:
                 std::fs::create_dir_all(parent).map_err(e)?;
             }
             let mut file = std::fs::File::create(&out).map_err(e)?;
-            std::io::copy(&mut entry, &mut file).map_err(e)?;
+            // Counted as it's written: a pack can lie about its sizes.
+            let n = std::io::copy(&mut std::io::Read::take(&mut entry, left + 1), &mut file).map_err(e)?;
+            if n > left {
+                drop(file);
+                let _ = std::fs::remove_file(&out);
+                return Err(too_big());
+            }
+            left -= n;
         }
     }
     Ok(())
@@ -1154,6 +1174,9 @@ pub async fn install_modpack(app: AppHandle, source: String, project: String, ti
         Some(k) => cf_pick(k, &project, "modpack", "", "", None).await?,
         None => mr_pick(&project, "modpack", "", "", None).await?,
     };
+    if key.is_none() && !pack_url_ok(&pick.url) {
+        return Err("This modpack downloads from a site packs may not use.".into());
+    }
     let pack = root().join("cache").join("modpacks").join(safe_file(&pick.file)?);
     let job = Job { url: pick.url.clone(), path: pack.clone(), sha1: pick.sha1.clone(), size: pick.size };
     if !net::present(&job) {
@@ -1258,6 +1281,9 @@ pub async fn pack_update(app: AppHandle, instance: String) -> Result<PackResult,
     let f = files.iter().find(|f| f.get("primary").and_then(Value::as_bool) == Some(true)).or(files.first()).ok_or("That version has no file.")?;
     let pack = root().join("cache").join("modpacks").join(safe_file(&text(f, "filename"))?);
     let job = Job { url: text(f, "url"), path: pack.clone(), sha1: f.pointer("/hashes/sha1").and_then(Value::as_str).map(String::from), size: f.get("size").and_then(Value::as_u64) };
+    if !pack_url_ok(&job.url) {
+        return Err("This modpack downloads from a site packs may not use.".into());
+    }
     progress(&app, &instance, "Downloading the update", 0, 0);
     if !net::present(&job) {
         net::fetch(&job).await?;
@@ -1309,4 +1335,25 @@ pub async fn pack_update(app: AppHandle, instance: String) -> Result<PackResult,
     record_pack(&instance, &o.project, &text(&newest, "id"), &text(&newest, "version_number"), &plan);
     progress(&app, &instance, "Ready", 0, 0);
     Ok(PackResult { instance: inst, skipped: plan.skipped })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn packs_that_unpack_too_big_stop() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ah-unpack-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pack = dir.join("p.mrpack");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&pack).unwrap());
+        zip.start_file("overrides/config/a.txt", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&[0; 5000]).unwrap();
+        zip.finish().unwrap();
+        let folders = ["overrides".to_string()];
+        assert!(super::unpack_up_to(&pack, &dir.join("small"), &folders, false, 4999).is_err());
+        assert!(!dir.join("small/config/a.txt").exists());
+        super::unpack_up_to(&pack, &dir.join("fits"), &folders, false, 5000).unwrap();
+        assert_eq!(std::fs::metadata(dir.join("fits/config/a.txt")).unwrap().len(), 5000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

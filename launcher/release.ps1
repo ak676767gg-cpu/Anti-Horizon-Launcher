@@ -21,7 +21,13 @@ $root = $PSScriptRoot
 $keyDir = Join-Path $env:USERPROFILE ".anti-horizon"
 $key = Join-Path $keyDir "launcher-update.key"
 $password = Join-Path $keyDir "launcher-update.password"
-if (-not (Test-Path $key) -or -not (Test-Path $password)) { throw "The update signing key isn't in $keyDir." }
+if (-not (Test-Path $key)) { throw "The update signing key isn't in $keyDir." }
+# The password can be kept in a password manager instead of beside the key: then this asks for it.
+if (Test-Path $password) {
+  $keyPassword = [IO.File]::ReadAllText($password).Trim()
+} else {
+  $keyPassword = (New-Object Net.NetworkCredential("", (Read-Host "Password of the update key" -AsSecureString))).Password
+}
 
 function Write-Utf8([string]$path, [string]$text) {
   [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding($false)))
@@ -45,7 +51,7 @@ Write-Utf8 $cargoPath (([regex]'(?m)^version = "[^"]+"').Replace($cargo, "versio
 
 # Build and sign. The keys are handed to the build through its environment only.
 $env:TAURI_SIGNING_PRIVATE_KEY = [IO.File]::ReadAllText($key).Trim()
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [IO.File]::ReadAllText($password).Trim()
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $keyPassword
 # The launcher's CurseForge API key, built into the app. Without the file, the release has Modrinth only.
 $cfKey = Join-Path $keyDir "curseforge-key.txt"
 if (Test-Path $cfKey) {
@@ -68,7 +74,9 @@ if (Test-Path $clientJar) {
   "Client: no build at $clientJar, keeping src-tauri\presets\anti-horizon-client.jar"
 }
 $extra = @()
+Remove-Item Env:AH_TEST_BUILD -ErrorAction SilentlyContinue
 if ($AllowHttp) {
+  $env:AH_TEST_BUILD = "1"
   $cfg = Join-Path $env:TEMP "ah-launcher-allow-http.json"
   Write-Utf8 $cfg '{"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}'
   $extra = @("--config", $cfg)
@@ -76,17 +84,20 @@ if ($AllowHttp) {
 }
 Push-Location $root
 try {
-  & npx --yes "@tauri-apps/cli@2" build @extra
+  & npx --yes "@tauri-apps/cli@2.13.1" build @extra
   if ($LASTEXITCODE -ne 0) { throw "The build failed." }
 } finally {
   Pop-Location
-  Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD, Env:AH_CURSEFORGE_KEY, Env:AH_MSA_CLIENT_ID -ErrorAction SilentlyContinue
+  Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD, Env:AH_CURSEFORGE_KEY, Env:AH_MSA_CLIENT_ID, Env:AH_TEST_BUILD -ErrorAction SilentlyContinue
 }
 
 $setup = Get-ChildItem (Join-Path $root "src-tauri\target\release\bundle\nsis") -Filter "*_${Version}_x64-setup.exe" | Select-Object -First 1
 if (-not $setup) { throw "The build didn't make an installer for $Version." }
 $sigFile = "$($setup.FullName).sig"
 if (-not (Test-Path $sigFile)) { throw "The installer wasn't signed (no .sig file)." }
+# Installed launchers refuse an update whose signature doesn't name its version.
+$sigText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([IO.File]::ReadAllText($sigFile).Trim()))
+if ($sigText -notmatch "version:$([regex]::Escape($Version))(\s|$)") { throw "The signature doesn't name version $Version." }
 
 $out = Join-Path $root "release\updates"
 New-Item -ItemType Directory -Force $out | Out-Null
