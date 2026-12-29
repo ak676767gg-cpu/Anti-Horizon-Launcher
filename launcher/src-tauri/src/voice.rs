@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -124,14 +125,30 @@ fn set(app: &AppHandle, change: impl FnOnce(&mut View)) {
 
 // ---------------------------------------------------------------- commands
 
+/// Mute and deafen pressed while voice was still getting ready: done before you're put in the call.
+static WANT_MUTE: AtomicBool = AtomicBool::new(false);
+static WANT_DEAF: AtomicBool = AtomicBool::new(false);
+/// Unlinked while Discord's sign-in was still open: its answer doesn't count any more.
+static UNLINKED: AtomicBool = AtomicBool::new(false);
+
 enum Cmd {
     Link,
     Unlink,
     Join(String),
+    /// The call's secret as the party has it now, or none when you aren't in a party any more.
+    Party(Option<String>),
     Leave,
     Mute(bool),
     Deaf(bool),
 }
+
+/// Voice is being loaded; and whether Leave was pressed meanwhile.
+static LOADING: AtomicBool = AtomicBool::new(false);
+static CALLED_OFF: AtomicBool = AtomicBool::new(false);
+/// What was pressed while voice was being loaded: it takes the first press's place.
+static NEXT: Mutex<Option<Cmd>> = Mutex::new(None);
+static APP: OnceLock<AppHandle> = OnceLock::new();
+const NO_PARTY: &str = "Make or join a party in the launcher first: voice is for the friends in your party.";
 
 fn sender() -> &'static Mutex<Option<Sender<Cmd>>> {
     static TX: OnceLock<Mutex<Option<Sender<Cmd>>>> = OnceLock::new();
@@ -154,13 +171,15 @@ async fn dispatch(app: &AppHandle, what: &str) -> Result<(), String> {
         "link" => Cmd::Link,
         "unlink" => Cmd::Unlink,
         "join" => {
+            CALLED_OFF.store(false, Ordering::SeqCst);
             let party = crate::cosmetics::call(reqwest::Method::GET, "/v1/party", None).await?;
             match party.pointer("/party/voice").and_then(Value::as_str) {
+                // Left again while the party was looked up.
+                Some(_) if CALLED_OFF.load(Ordering::SeqCst) => return Ok(()),
                 Some(secret) => Cmd::Join(secret.to_string()),
                 None => {
-                    let msg = "Make or join a party in the launcher first: voice is for the friends in your party.";
-                    set(app, |v| v.error = msg.into());
-                    return Err(msg.into());
+                    set(app, |v| v.error = NO_PARTY.into());
+                    return Err(NO_PARTY.into());
                 }
             }
         }
@@ -171,10 +190,26 @@ async fn dispatch(app: &AppHandle, what: &str) -> Result<(), String> {
         "undeafen" => Cmd::Deaf(false),
         _ => return Err("Unknown voice command".into()),
     };
+    match cmd {
+        Cmd::Leave => CALLED_OFF.store(true, Ordering::SeqCst),
+        Cmd::Unlink => tell_discord(),
+        _ => {}
+    }
+    let mut cmd = cmd;
     // Leaving, muting and unlinking need nothing started.
     if sender().lock().unwrap().is_none() {
         match cmd {
-            Cmd::Leave | Cmd::Mute(_) | Cmd::Deaf(_) => return Ok(()),
+            Cmd::Leave => return Ok(()),
+            Cmd::Mute(on) => {
+                WANT_MUTE.store(on, Ordering::SeqCst);
+                set(app, |v| v.muted = on);
+                return Ok(());
+            }
+            Cmd::Deaf(on) => {
+                WANT_DEAF.store(on, Ordering::SeqCst);
+                set(app, |v| v.deafened = on);
+                return Ok(());
+            }
             Cmd::Unlink => {
                 let _ = std::fs::remove_file(token_path());
                 set(app, |v| {
@@ -183,7 +218,35 @@ async fn dispatch(app: &AppHandle, what: &str) -> Result<(), String> {
                 });
                 return Ok(());
             }
-            _ => start(app).await?,
+            _ => {
+                CALLED_OFF.store(false, Ordering::SeqCst);
+                // Pressed again while it's still getting ready: the first press goes on, with the newer wish. Joining
+                // links too, so a Join is never replaced by a Link.
+                if LOADING.swap(true, Ordering::SeqCst) {
+                    if matches!(cmd, Cmd::Join(_)) {
+                        *NEXT.lock().unwrap() = Some(cmd);
+                    }
+                    return Ok(());
+                }
+                *NEXT.lock().unwrap() = None;
+                let started = start(app).await;
+                LOADING.store(false, Ordering::SeqCst);
+                started?;
+                if let Some(newer) = NEXT.lock().unwrap().take() {
+                    cmd = newer;
+                }
+                if let Some(tx) = sender().lock().unwrap().as_ref() {
+                    for (want, cmd) in [(&WANT_MUTE, Cmd::Mute(true)), (&WANT_DEAF, Cmd::Deaf(true))] {
+                        if want.swap(false, Ordering::SeqCst) {
+                            let _ = tx.send(cmd);
+                        }
+                    }
+                }
+                // Left again before it was ready: signed in, but not in the call.
+                if CALLED_OFF.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+            }
         }
     }
     let tx = sender().lock().unwrap().clone();
@@ -193,18 +256,30 @@ async fn dispatch(app: &AppHandle, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// When you leave the party in the launcher, you leave its call too.
-pub(crate) fn left_party() {
+/// Every answer about the party comes by here: out of the party means out of its call, and when the party got a new
+/// call (someone was removed from it), you move there with it.
+pub(crate) fn party_is(answer: &Value) {
+    if let Some(app) = APP.get().filter(|_| answer.pointer("/party/voice").is_some()) {
+        set(app, |v| {
+            if v.error == NO_PARTY {
+                v.error.clear();
+            }
+        });
+    }
     if let Some(tx) = sender().lock().unwrap().as_ref() {
-        let _ = tx.send(Cmd::Leave);
+        let _ = tx.send(Cmd::Party(answer.pointer("/party/voice").and_then(Value::as_str).map(String::from)));
     }
 }
 
 /// Watches for the game's requests (a cheap look at one file's time, four times a second).
 pub fn watch(app: AppHandle) {
+    let _ = APP.set(app.clone());
     tauri::async_runtime::spawn(async move {
         let file = shared_dir().join("voice-command.json");
         let mut seen: Option<SystemTime> = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+        let number = |v: &Value| v.get("n").and_then(Value::as_u64).unwrap_or(0);
+        // What the game asked before the launcher opened isn't done now.
+        let mut done = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map_or(0, |v| number(&v));
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             let Ok(modified) = std::fs::metadata(&file).and_then(|m| m.modified()) else { continue };
@@ -214,9 +289,26 @@ pub fn watch(app: AppHandle) {
             seen = Some(modified);
             let Ok(text) = std::fs::read_to_string(&file) else { continue };
             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-            if let Some(what) = v.get("do").and_then(Value::as_str) {
-                if let Err(err) = dispatch(&app, what).await {
-                    set(&app, |v| v.error = err);
+            // The last few, so two pressed within one look are both done; an older client writes only the newest.
+            let list = match v.get("last").and_then(Value::as_array) {
+                Some(last) => last.iter().filter(|c| number(c) > done).cloned().collect(),
+                None => vec![v.clone()],
+            };
+            done = number(&v);
+            for c in list {
+                let Some(what) = c.get("do").and_then(Value::as_str) else { continue };
+                // Linking and joining can take a while (the first time, voice is downloaded): Leave and mute don't wait for it.
+                let (app, what) = (app.clone(), what.to_string());
+                let quick = !matches!(what.as_str(), "link" | "join");
+                let work = async move {
+                    if let Err(err) = dispatch(&app, &what).await {
+                        set(&app, |v| v.error = err);
+                    }
+                };
+                if quick {
+                    work.await;
+                } else {
+                    tauri::async_runtime::spawn(work);
                 }
             }
         }
@@ -570,7 +662,17 @@ struct Voice {
     client: Box<H>,
     verifier: Option<Box<H>>,
     connected: bool,
-    want: Option<String>,
+    /// The call you want to be in, whether you're there yet or not.
+    secret: Option<String>,
+    /// The call Discord was asked to join and hasn't answered about.
+    asked: Option<String>,
+    /// Whether the call you're in has been up: only then does "disconnected" mean Discord dropped it.
+    up: bool,
+    /// Signing in with the saved link right now.
+    signing: bool,
+    /// The connection was lost: when to sign in again, and how many tries are left.
+    retry: Option<Instant>,
+    tries: u8,
     lobby: u64,
     call: Option<Box<CallH>>,
     names: std::collections::HashMap<u64, String>,
@@ -581,24 +683,14 @@ fn run(app: &AppHandle, lib: &Path, rx: Receiver<Cmd>) -> Result<(), String> {
     // Kept for the launcher's life: callbacks may still point into it.
     let s: &'static Sdk = Box::leak(Box::new(Sdk::load(lib)?));
     SDK.with(|c| *c.borrow_mut() = Some(s));
-    let mut v = Voice { client: Box::new(H::new()), verifier: None, connected: false, want: None, lobby: 0, call: None, names: Default::default(), me: 0 };
+    let mut v = Voice { client: Box::new(H::new()), verifier: None, connected: false, secret: None, asked: None, up: false, signing: false, retry: None, tries: 0, lobby: 0, call: None, names: Default::default(), me: 0 };
     // SAFETY: from here on every SDK call is on this thread, with handles this thread owns.
     unsafe {
         (s.client_init)(&mut *v.client);
         (s.set_app_id)(&mut *v.client, APP_ID);
         (s.on_status)(&mut *v.client, on_status, no_free, std::ptr::null_mut());
     }
-    match saved_refresh() {
-        Some(refresh) => {
-            set(app, |w| w.state = "connecting");
-            // SAFETY: as above; the string is copied by the call.
-            unsafe { (s.refresh_token)(&mut *v.client, APP_ID, DStr::of(&refresh), on_token, no_free, std::ptr::null_mut()) };
-        }
-        None => set(app, |w| {
-            w.state = "unlinked";
-            w.linked = false;
-        }),
-    }
+    v.sign_in(app);
     let mut beat = Instant::now();
     loop {
         loop {
@@ -613,6 +705,9 @@ fn run(app: &AppHandle, lib: &Path, rx: Receiver<Cmd>) -> Result<(), String> {
         for ev in EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut())) {
             v.event(app, ev);
         }
+        if v.retry.is_some_and(|at| Instant::now() >= at) {
+            v.sign_in(app);
+        }
         // Every two seconds, so the game can tell the launcher is still there.
         if beat.elapsed() > Duration::from_secs(2) {
             beat = Instant::now();
@@ -622,13 +717,58 @@ fn run(app: &AppHandle, lib: &Path, rx: Receiver<Cmd>) -> Result<(), String> {
     }
 }
 
+/// Unlinking also takes this launcher off the account's list of apps at Discord. Without internet that isn't possible;
+/// the link on this PC is gone either way.
+fn tell_discord() {
+    let Some(refresh) = saved_refresh() else { return };
+    tauri::async_runtime::spawn(async move {
+        let form = [("client_id", APP_ID.to_string()), ("token", refresh), ("token_type_hint", "refresh_token".to_string())];
+        let _ = crate::net::client().post("https://discord.com/api/oauth2/token/revoke").form(&form).send().await;
+    });
+}
+
 fn saved_refresh() -> Option<String> {
     let raw = crate::auth::load_sealed(&token_path())?;
     let v: Value = serde_json::from_slice(&raw).ok()?;
     v.get("refresh").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)
 }
 
+/// How often a lost connection is tried again.
+const AGAIN: u8 = 120;
+
 impl Voice {
+    /// Signs in to Discord with the saved link.
+    fn sign_in(&mut self, app: &AppHandle) {
+        self.retry = None;
+        match saved_refresh() {
+            Some(refresh) => {
+                self.signing = true;
+                set(app, |w| w.state = "connecting");
+                // SAFETY: on the voice thread, with the client it owns; the string is copied by the call.
+                unsafe { (sdk().refresh_token)(&mut *self.client, APP_ID, DStr::of(&refresh), on_token, no_free, std::ptr::null_mut()) };
+            }
+            None => set(app, |w| {
+                w.state = "unlinked";
+                w.linked = false;
+            }),
+        }
+    }
+
+    /// Joins the wanted call, unless you're in one, or Discord still has to answer about one (then it's looked at again).
+    fn go(&mut self, app: &AppHandle) {
+        if !self.connected || self.lobby != 0 || self.asked.is_some() {
+            return;
+        }
+        let Some(secret) = self.secret.clone() else { return };
+        set(app, |w| {
+            w.state = "joining";
+            w.error.clear();
+        });
+        // SAFETY: on the voice thread, with the client it owns; the string is copied by the call.
+        unsafe { (sdk().join_lobby)(&mut *self.client, DStr::of(&secret), on_lobby, no_free, std::ptr::null_mut()) };
+        self.asked = Some(secret);
+    }
+
     fn command(&mut self, app: &AppHandle, cmd: Cmd) {
         let s = sdk();
         // SAFETY (whole match): SDK calls on the voice thread with handles it owns; strings are copied by each call.
@@ -636,6 +776,9 @@ impl Voice {
             match cmd {
                 Cmd::Link => self.link(app),
                 Cmd::Unlink => {
+                    UNLINKED.store(true, Ordering::SeqCst);
+                    self.secret = None;
+                    self.retry = None;
                     self.hang_up();
                     (s.disconnect)(&mut *self.client);
                     self.connected = false;
@@ -648,24 +791,26 @@ impl Voice {
                     });
                 }
                 Cmd::Join(secret) => {
-                    if self.lobby != 0 {
-                        return;
+                    if self.lobby != 0 && self.secret.as_ref() != Some(&secret) {
+                        self.hang_up();
+                        set(app, |w| w.people.clear());
                     }
-                    if !self.connected {
-                        self.want = Some(secret);
-                        if !view().lock().unwrap().linked {
-                            self.link(app);
-                        }
-                        return;
+                    self.secret = Some(secret);
+                    if self.connected {
+                        self.go(app);
+                    } else if !view().lock().unwrap().linked {
+                        self.link(app);
+                    } else if !self.signing {
+                        self.sign_in(app);
                     }
-                    set(app, |w| {
-                        w.state = "joining";
-                        w.error.clear();
-                    });
-                    (s.join_lobby)(&mut *self.client, DStr::of(&secret), on_lobby, no_free, std::ptr::null_mut());
+                }
+                Cmd::Party(now) => {
+                    if self.secret.is_some() && self.secret != now {
+                        self.command(app, now.map_or(Cmd::Leave, Cmd::Join));
+                    }
                 }
                 Cmd::Leave => {
-                    self.want = None;
+                    self.secret = None;
                     self.hang_up();
                     set(app, |w| {
                         w.people.clear();
@@ -688,6 +833,7 @@ impl Voice {
 
     /// Opens Discord to ask for the account (PKCE: no secret is needed, nor kept).
     unsafe fn link(&mut self, app: &AppHandle) {
+        UNLINKED.store(false, Ordering::SeqCst);
         let s = sdk();
         if let Some(mut old) = self.verifier.take() {
             (s.verifier_drop)(&mut *old);
@@ -716,6 +862,7 @@ impl Voice {
 
     unsafe fn hang_up(&mut self) {
         let s = sdk();
+        self.up = false;
         if let Some(mut call) = self.call.take() {
             (s.call_drop)(&mut *call);
         }
@@ -773,6 +920,9 @@ impl Voice {
 
     fn event(&mut self, app: &AppHandle, ev: Ev) {
         let s = sdk();
+        if UNLINKED.load(Ordering::SeqCst) && matches!(ev, Ev::Authorized(_) | Ev::Token(_)) {
+            return;
+        }
         // SAFETY (whole match): as in command().
         unsafe {
             match ev {
@@ -786,7 +936,7 @@ impl Voice {
                     (s.get_token)(&mut *self.client, APP_ID, DStr::of(&code), DStr::of(&text), DStr::of(&redirect), on_token, no_free, std::ptr::null_mut());
                 }
                 Ev::Authorized(Err(err)) => {
-                    self.want = None;
+                    self.secret = None;
                     set(app, |w| {
                         w.state = if w.linked { "ready" } else { "unlinked" };
                         w.error = format!("Discord didn't link: {err}");
@@ -800,19 +950,36 @@ impl Voice {
                 Ev::Token(Err(err)) => {
                     // Offline, or a link Discord no longer takes: the saved one is kept (offline it works again
                     // next time), and linking again replaces it.
-                    self.want = None;
+                    self.signing = false;
+                    if self.tries > 0 {
+                        // It worked a moment ago, so it's most likely the internet: again in a while.
+                        self.tries -= 1;
+                        // Every 20 seconds at first, then every minute for up to two hours.
+                        self.retry = Some(Instant::now() + Duration::from_secs(if self.tries >= AGAIN - 6 { 20 } else { 60 }));
+                        set(app, |w| w.error = "No connection to Discord. You're back in as soon as there is one.".into());
+                        return;
+                    }
+                    self.secret = None;
                     set(app, |w| {
                         w.state = "unlinked";
                         w.error = format!("Couldn't sign in to Discord. Link it again if this keeps happening ({err})");
                     });
                 }
                 Ev::TokenSet(Ok(())) => (s.connect)(&mut *self.client),
-                Ev::TokenSet(Err(err)) => set(app, |w| {
-                    w.state = "unlinked";
-                    w.error = err;
-                }),
+                Ev::TokenSet(Err(err)) => {
+                    self.signing = false;
+                    self.secret = None;
+                    set(app, |w| {
+                        w.state = "unlinked";
+                        w.error = err;
+                    });
+                }
                 Ev::Status(CLIENT_READY) => {
                     self.connected = true;
+                    self.signing = false;
+                    self.retry = None;
+                    self.tries = 0;
+                    set(app, |w| w.error.clear());
                     let mut user = H::new();
                     let mut me = String::new();
                     if (s.current_user)(&mut *self.client, &mut user) {
@@ -828,20 +995,39 @@ impl Voice {
                             w.state = "ready";
                         }
                     });
-                    if let Some(secret) = self.want.take() {
-                        self.command(app, Cmd::Join(secret));
-                    }
+                    self.go(app);
                 }
                 Ev::Status(CLIENT_DISCONNECTED) => {
+                    if self.connected {
+                        self.tries = AGAIN;
+                    }
                     self.connected = false;
+                    self.signing = false;
+                    // The call went with the connection. `secret` stays, so signing in again puts you back in it.
+                    if let Some(mut call) = self.call.take() {
+                        (s.call_drop)(&mut *call);
+                    }
+                    self.lobby = 0;
+                    self.asked = None;
+                    let linked = view().lock().unwrap().linked;
+                    if linked {
+                        self.retry = Some(Instant::now() + Duration::from_secs(5));
+                    }
                     set(app, |w| {
-                        if w.linked {
+                        w.people.clear();
+                        if linked {
                             w.state = "connecting";
                         }
                     });
                 }
                 Ev::Status(_) => {}
                 Ev::Lobby(Ok(id)) => {
+                    // Left (or moved to another call) while Discord was still joining this one: out of it again.
+                    if self.asked.take() != self.secret {
+                        (s.leave_lobby)(&mut *self.client, id, on_left, no_free, std::ptr::null_mut());
+                        self.go(app);
+                        return;
+                    }
                     self.lobby = id;
                     let mut call = Box::new(CallH { opaque: [std::ptr::null_mut(); 3] });
                     if (s.start_call)(&mut *self.client, id, &mut *call) {
@@ -856,14 +1042,29 @@ impl Voice {
                         };
                         (s.mute_all)(&mut *self.client, muted);
                         (s.deaf_all)(&mut *self.client, deafened);
+                    } else {
+                        self.secret = None;
+                        self.hang_up();
+                        set(app, |w| {
+                            w.state = "ready";
+                            w.error = "Discord couldn't start the call. Try again in a moment.".into();
+                        });
+                        return;
                     }
                     set(app, |w| w.state = "call");
                     self.people(app);
                 }
-                Ev::Lobby(Err(err)) => set(app, |w| {
-                    w.state = "ready";
-                    w.error = format!("Couldn't join the party's voice: {err}");
-                }),
+                Ev::Lobby(Err(err)) => {
+                    if self.asked.take() != self.secret {
+                        self.go(app);
+                        return;
+                    }
+                    self.secret = None;
+                    set(app, |w| {
+                        w.state = "ready";
+                        w.error = format!("Couldn't join the party's voice: {err}");
+                    });
+                }
                 Ev::Left => {}
                 Ev::Speaking(id, on) => set(app, |w| {
                     if let Some(p) = w.people.iter_mut().find(|p| p.id == id) {
@@ -871,8 +1072,19 @@ impl Voice {
                     }
                 }),
                 Ev::People | Ev::VoiceState => self.people(app),
-                Ev::CallStatus(CALL_CONNECTED) => self.people(app),
-                Ev::CallStatus(CALL_DISCONNECTED) => {}
+                Ev::CallStatus(CALL_CONNECTED) => {
+                    self.up = true;
+                    self.people(app);
+                }
+                Ev::CallStatus(CALL_DISCONNECTED) if self.up && self.lobby != 0 => {
+                    self.secret = None;
+                    self.hang_up();
+                    set(app, |w| {
+                        w.state = "ready";
+                        w.people.clear();
+                        w.error = "Discord dropped the call. Join again to come back.".into();
+                    });
+                }
                 Ev::CallStatus(_) => {}
             }
         }

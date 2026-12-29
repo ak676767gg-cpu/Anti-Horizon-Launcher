@@ -118,7 +118,13 @@ pub fn pipe(app: &AppHandle, id: &str, child: &mut std::process::Child, file: Fi
             let mut buf = Vec::new();
             loop {
                 match next_line(&mut reader, &mut buf) {
-                    Ok(false) | Err(_) => break,
+                    Ok(false) | Err(_) => {
+                        // The game ended in the middle of a message: what there is of it often says why.
+                        for out in events.rest() {
+                            let _ = tx.send(out);
+                        }
+                        break;
+                    }
                     Ok(true) => {
                         let line = masked(&String::from_utf8_lossy(&buf));
                         for out in events.feed(line.trim_end_matches(['\r', '\n'])) {
@@ -172,6 +178,13 @@ struct XmlEvents {
 }
 
 impl XmlEvents {
+    /// A message that never got its end, as it is.
+    fn rest(&mut self) -> Vec<String> {
+        let Some(event) = self.event.take() else { return Vec::new() };
+        let text = event.split("<![CDATA[").skip(1).map(|t| t.split("]]>").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+        (if text.trim().is_empty() { event.as_str() } else { text.as_str() }).lines().filter(|l| !l.trim().is_empty()).map(String::from).collect()
+    }
+
     fn feed(&mut self, line: &str) -> Vec<String> {
         if let Some(event) = &mut self.event {
             event.push('\n');

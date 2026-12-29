@@ -140,7 +140,12 @@ fn toml_value(src: &str, key: &str) -> Option<String> {
         if let Some(rest) = line.strip_prefix(key) {
             let rest = rest.trim_start();
             if let Some(v) = rest.strip_prefix('=') {
-                let v = v.trim().trim_matches(['"', '\'']);
+                // Up to its closing quote: a note can follow it on the line.
+                let v = v.trim();
+                let v = match v.chars().next() {
+                    Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or_default(),
+                    _ => v.split('#').next().unwrap_or_default().trim(),
+                };
                 if !v.is_empty() && !v.starts_with("${") {
                     return Some(v.to_string());
                 }
@@ -152,19 +157,23 @@ fn toml_value(src: &str, key: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- versions and ranges
 
-/// A version as numbers ("1.21.11" -> 1,21,11) and whether it's a pre-release ("2.0.0-beta.1"). None for names that
-/// aren't numbered versions (snapshots like 25w14a), which are never judged.
-fn parse(v: &str) -> Option<(Vec<u64>, bool)> {
+/// A version's numbers, and what comes after them when it's a pre-release.
+type Version = (Vec<u64>, Option<String>);
+
+/// A version as numbers ("1.21.11" -> 1,21,11) and which pre-release it is ("2.0.0-beta.1" -> beta.1), if it's one. None
+/// for names that aren't numbered versions (snapshots like 25w14a), which are never judged.
+fn parse(v: &str) -> Option<Version> {
     let v = v.trim().trim_start_matches('v');
-    let (core, pre) = match v.split_once(['-', '+']) {
-        Some((c, rest)) => (c, v.as_bytes().get(c.len()) == Some(&b'-') && !rest.is_empty()),
-        None => (v, false),
+    let v = v.split('+').next().unwrap_or(v); // what's after a + says how it was built, not which version it is
+    let (core, pre) = match v.split_once('-') {
+        Some((c, rest)) => (c, Some(rest.to_string()).filter(|r| !r.is_empty())),
+        None => (v, None),
     };
     let nums: Option<Vec<u64>> = core.split('.').map(|p| p.parse().ok()).collect();
     nums.filter(|n| !n.is_empty()).map(|n| (n, pre))
 }
 
-fn cmp(a: &(Vec<u64>, bool), b: &(Vec<u64>, bool)) -> std::cmp::Ordering {
+fn cmp(a: &Version, b: &Version) -> std::cmp::Ordering {
     let len = a.0.len().max(b.0.len());
     for i in 0..len {
         let (x, y) = (a.0.get(i).copied().unwrap_or(0), b.0.get(i).copied().unwrap_or(0));
@@ -172,12 +181,22 @@ fn cmp(a: &(Vec<u64>, bool), b: &(Vec<u64>, bool)) -> std::cmp::Ordering {
             return x.cmp(&y);
         }
     }
-    // 2.0.0-beta comes before 2.0.0.
-    b.1.cmp(&a.1)
+    // 2.0.0-beta.1 comes before 2.0.0-beta.2, and both before 2.0.0.
+    let (x, y) = match (&a.1, &b.1) {
+        (None, None) => return std::cmp::Ordering::Equal,
+        (None, Some(_)) => return std::cmp::Ordering::Greater,
+        (Some(_), None) => return std::cmp::Ordering::Less,
+        (Some(x), Some(y)) => (x, y),
+    };
+    let part = |s: &str| match s.parse::<u64>() {
+        Ok(n) => (0, n, String::new()), // numbers come before words
+        Err(_) => (1, 0, s.to_string()),
+    };
+    x.split('.').map(part).cmp(y.split('.').map(part))
 }
 
 /// One comparison: ">=1.2", "<2", "~1.21", "^1.2.3", "1.21.x", "1.21.11" or "*".
-fn term(version: &(Vec<u64>, bool), t: &str) -> Option<bool> {
+fn term(version: &Version, t: &str) -> Option<bool> {
     let t = t.trim();
     if t.is_empty() || t == "*" {
         return Some(true);
@@ -195,13 +214,13 @@ fn term(version: &(Vec<u64>, bool), t: &str) -> Option<bool> {
             "=" => o == Equal,
             "~" => {
                 // Same major and minor, at least this patch.
-                let upper = (vec![other.0[0], other.0.get(1).copied().unwrap_or(0) + 1], false);
-                let upper = if other.0.len() == 1 { (vec![other.0[0] + 1], false) } else { upper };
+                let upper = (vec![other.0[0], other.0.get(1).copied().unwrap_or(0) + 1], None);
+                let upper = if other.0.len() == 1 { (vec![other.0[0] + 1], None) } else { upper };
                 o != Less && cmp(version, &upper) == Less
             }
             _ => {
                 // ^: same major (or same minor while the major is 0), at least this version.
-                let upper = if other.0[0] == 0 { (vec![0, other.0.get(1).copied().unwrap_or(0) + 1], false) } else { (vec![other.0[0] + 1], false) };
+                let upper = if other.0[0] == 0 { (vec![0, other.0.get(1).copied().unwrap_or(0) + 1], None) } else { (vec![other.0[0] + 1], None) };
                 o != Less && cmp(version, &upper) == Less
             }
         });
@@ -272,7 +291,8 @@ pub fn preflight(instance: String) -> Result<Report, String> {
     let mut jars: Vec<Jar> = Vec::new();
     for e in std::fs::read_dir(game.join("mods")).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        if name.ends_with(".jar") {
+        // Plain Minecraft loads no mods, so what lies in the folder can't stop it.
+        if name.ends_with(".jar") && inst.loader != "vanilla" {
             if let Some(j) = read_jar(&e.path()) {
                 jars.push(j);
             }
@@ -283,7 +303,7 @@ pub fn preflight(instance: String) -> Result<Report, String> {
     // Which files this loader will load at all. A file for another loader does nothing (or stops the game).
     let connector = jars.iter().any(|j| j.id == "connector");
     // NeoForge read Forge's mods.toml until Minecraft 1.20.5, so before that the two can't be told apart.
-    let neo_own_file = parse(&inst.version).map(|v| cmp(&v, &(vec![1, 20, 5], false)) != std::cmp::Ordering::Less).unwrap_or(true);
+    let neo_own_file = parse(&inst.version).map(|v| cmp(&v, &(vec![1, 20, 5], None)) != std::cmp::Ordering::Less).unwrap_or(true);
     let fits = |kind: &str| match (inst.loader.as_str(), kind) {
         (l, k) if l == k => true,
         ("quilt", "fabric") => true,
@@ -312,9 +332,12 @@ pub fn preflight(instance: String) -> Result<Report, String> {
     for list in dupes {
         let mut list = list.clone();
         // The oldest version first: that's the one to switch off.
+        // Names that aren't plain versions ("mc1.21-3.2") are compared by the numbers in them.
+        let odd = list.iter().any(|j| parse(&j.version).is_none());
+        let numbers = |j: &Jar| -> Vec<u64> { format!("{} {}", j.version, j.file).split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect() };
         list.sort_by(|a, b| match (parse(&a.version), parse(&b.version)) {
-            (Some(x), Some(y)) => cmp(&x, &y),
-            _ => a.file.cmp(&b.file),
+            (Some(x), Some(y)) if !odd => cmp(&x, &y),
+            _ => numbers(a).cmp(&numbers(b)),
         });
         let files: Vec<&str> = list.iter().map(|j| j.file.as_str()).collect();
         let (count, together) = match files.len() {
@@ -338,12 +361,18 @@ pub fn preflight(instance: String) -> Result<Report, String> {
 
     if fabricish {
         // A mod that says it breaks another one that's here (Fabric stops at "Incompatible mods found").
+        let mut told: Vec<[&str; 2]> = Vec::new();
         for j in &live {
             for (id, list) in &j.breaks {
                 let Some(other) = by_id.get(id.as_str()).and_then(|v| v.first()) else { continue };
                 if other.file == j.file || in_ranges(&other.version, list) != Some(true) {
                     continue;
                 }
+                // Each can say it of the other: that's one problem.
+                if told.contains(&[other.file.as_str(), j.file.as_str()]) {
+                    continue;
+                }
+                told.push([j.file.as_str(), other.file.as_str()]);
                 let mut p = problem("stop", format!("{} doesn't work with {}", j.name, other.name), format!(
                     "{} says it breaks {} {}. Minecraft stops at \"Incompatible mods found\" while both are on.", j.name, other.name, other.version));
                 p.off = vec![mref(other), mref(j)];
@@ -370,7 +399,7 @@ pub fn preflight(instance: String) -> Result<Report, String> {
         let gb = |mb: u64| format!("{:.1} GB", mb as f64 / 1024.0).replace(".0 GB", " GB");
         if system > 0 && mem + 2048 > system {
             let mut p = problem("warn", "More memory than this PC can spare".into(), format!(
-                "{} may use {} of this PC's {}. Windows then swaps to the disk and the game stutters.", inst.name, gb(mem), gb(system)));
+                "{} may use {} of this {}'s {}. The system then swaps to the disk and the game stutters.", inst.name, gb(mem), if cfg!(target_os = "macos") { "Mac" } else { "PC" }, gb(system)));
             p.memory_mb = want.min(system.saturating_sub(2048).max(1024));
             problems.push(p);
         } else if mods >= 40 && mem * 3 < want * 2 {
@@ -383,10 +412,25 @@ pub fn preflight(instance: String) -> Result<Report, String> {
     }
 
     // A Java in Settings that isn't there any more.
-    if !settings.java_path.is_empty() && !Path::new(&settings.java_path).is_file() {
-        let mut p = problem("stop", "The Java in Settings isn't there".into(), format!("{} doesn't exist. Clear the Java path to use Mojang's Java.", settings.java_path));
+    let own = settings.java_path.trim();
+    let mut java = |level, title: String, detail: String| {
+        let mut p = problem(level, title, detail);
         p.settings = true;
         problems.push(p);
+    };
+    if own.is_empty() {
+    } else if Path::new(own).is_dir() {
+        java("stop", "The Java in Settings is a folder".into(), format!("{own} is a folder. Pick the java program in its bin folder, or clear the Java path to use Mojang's Java."));
+    } else if !Path::new(own).is_file() {
+        java("stop", "The Java in Settings isn't there".into(), format!("{own} doesn't exist. Clear the Java path to use Mojang's Java."));
+    } else if let (Some(have), Some(want)) = (crate::platform::java_version(Path::new(own)), crate::mc::wanted_java(&inst.version)) {
+        if have < want {
+            java("stop", format!("The Java in Settings is too old for Minecraft {}", inst.version), format!("It's Java {have}; this version needs Java {want}. Clear the Java path to use Mojang's Java."));
+        } else if want == 8 && have > 8 && inst.loader == "forge" {
+            java("stop", format!("The Java in Settings is too new for Minecraft {}", inst.version), format!("It's Java {have}; Forge for this version only starts on Java 8. Clear the Java path to use Mojang's Java."));
+        } else if crate::presets::needs_newer_java(&inst) {
+            java("warn", "The Anti Horizon client is left out".into(), format!("On Minecraft {} it needs Java 21, and the Java in Settings is {have}. Clear the Java path to play with it.", inst.version));
+        }
     }
 
     problems.sort_by_key(|p| p.level != "stop");
@@ -439,6 +483,11 @@ mod tests {
         assert_eq!(in_ranges("1.2.3", &r(&["^1.2"])), Some(true));
         assert_eq!(in_ranges("2.0.0", &r(&["^1.2"])), Some(false));
         assert_eq!(in_ranges("26.1", &r(&["~26.1"])), Some(true));
+        // Betas of one version in their order, and a build note after a + says nothing about it.
+        assert_eq!(in_ranges("0.6.0-beta.5+mc1.21", &r(&["<=0.6.0-beta.1"])), Some(false));
+        assert_eq!(in_ranges("0.6.0-beta.1", &r(&["<=0.6.0-beta.2"])), Some(true));
+        assert_eq!(in_ranges("0.6.0-beta.10", &r(&[">0.6.0-beta.9"])), Some(true));
+        assert_eq!(in_ranges("0.6.0+mc1.21-x", &r(&["=0.6.0"])), Some(true));
         // Snapshots aren't judged.
         assert_eq!(in_ranges("25w14a", &r(&["1.21.x"])), None);
     }

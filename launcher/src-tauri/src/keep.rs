@@ -297,10 +297,25 @@ fn kept_file_ok(f: &File) -> bool {
         && f.path.split_once('/').is_some_and(|(folder, name)| FOLDERS.contains(&folder) && safe_name(name).is_ok())
 }
 
+/// Memory kept from another PC, cut to what this one can spare.
+fn fits(mb: u32) -> u32 {
+    match crate::platform::memory_mb() as u32 {
+        0 => mb,
+        all => mb.min(all.saturating_sub(2048).max(2048)),
+    }
+}
+
 async fn bring(app: &AppHandle, k: &Kept, from: &Path, urls: &HashMap<String, String>) -> Result<(String, Vec<String>), String> {
+    // Brought back before and still here: not a second time.
+    let mark = format!("keep:{}", k.id);
+    if let Some(have) = mc::list_instances().iter().find(|v| v.inst().origin == mark) {
+        return Ok((have.inst().id.clone(), Vec::new()));
+    }
     let mut inst = mc::create_instance(k.name.clone(), k.version.clone(), k.loader.clone(), k.loader_version.clone())?;
+    inst.origin = mark;
+    crate::mods::unfinished(&inst.id, true);
     let game = game_dir(&inst.id)?;
-    let mut jobs = Vec::new();
+    let mut jobs: Vec<Job> = Vec::new();
     let mut missing = Vec::new();
     for f in k.files.iter().filter(|f| kept_file_ok(f)) {
         match urls.get(&f.sha1) {
@@ -309,13 +324,26 @@ async fn bring(app: &AppHandle, k: &Kept, from: &Path, urls: &HashMap<String, St
         }
     }
     let (app2, id2) = (app.clone(), k.id.clone());
-    let got = net::download_all(jobs, move |done, total| {
+    let got = net::download_all(jobs.clone(), move |done, total| {
         let _ = app2.emit("keep", json!({ "id": id2, "done": done, "total": total }));
     })
     .await;
     if let Err(err) = got {
-        let _ = std::fs::remove_dir_all(instance_dir(&inst.id)?);
-        return Err(err);
+        // One file that won't come doesn't cost you the rest: each is tried by itself, and what's missing is named.
+        let mut here = 0;
+        let mut lost = Vec::new();
+        for job in &jobs {
+            if net::present(job) || (lost.len() < 3 || here > 0) && net::fetch(job).await.is_ok() {
+                here += 1;
+            } else {
+                lost.push(job.path.file_name().unwrap_or_default().to_string_lossy().trim_end_matches(".disabled").to_string());
+            }
+        }
+        if here == 0 {
+            let _ = std::fs::remove_dir_all(instance_dir(&inst.id)?);
+            return Err(err);
+        }
+        missing.extend(lost);
     }
     let own = from.join(&k.id);
     for f in OWN {
@@ -331,12 +359,13 @@ async fn bring(app: &AppHandle, k: &Kept, from: &Path, urls: &HashMap<String, St
     if k.picture && copy(&own.join("picture.jpg"), &at.join("picture.jpg")) {
         inst.picture = now();
     }
-    inst.memory_mb = k.memory_mb;
+    inst.memory_mb = fits(k.memory_mb);
     inst.created = k.created;
     inst.last_played = k.last_played;
     inst.play_seconds = k.play_seconds;
     inst.preset = k.preset.clone();
     save_instance(&inst)?;
+    crate::mods::unfinished(&inst.id, false);
     Ok((inst.id, missing))
 }
 
@@ -364,6 +393,7 @@ pub async fn keep_restore(app: AppHandle, ids: Vec<String>, settings: bool, pres
         if !s.java_path.is_empty() && !Path::new(&s.java_path).is_file() {
             s.java_path.clear();
         }
+        s.memory_mb = fits(s.memory_mb);
         crate::store::save_settings(s)?;
     }
     let presets = if presets { copy_presets(&at.join("presets"), &home_dir(), true) } else { 0 };

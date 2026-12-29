@@ -24,10 +24,20 @@ async fn manifest(instance: &str) -> Result<(Value, Vec<String>), String> {
     let inst = load_instance(instance)?;
     let game = game_dir(instance)?;
     let mut files: Vec<(String, u64, String)> = Vec::new();
+    let mut left_out = Vec::new();
     for folder in ["mods", "resourcepacks", "shaderpacks"] {
         for x in std::fs::read_dir(game.join(folder)).into_iter().flatten().flatten() {
             let name = x.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".disabled") || !x.path().is_file() {
+            if let Some(name) = name.strip_suffix(".disabled") {
+                if !name.starts_with("anti-horizon-client") {
+                    left_out.push(format!("{name} (switched off)"));
+                }
+                continue;
+            }
+            if x.path().is_dir() {
+                if folder != "mods" {
+                    left_out.push(name); // a pack that is a folder can't be on Modrinth
+                }
                 continue;
             }
             if let Ok(bytes) = std::fs::read(x.path()) {
@@ -40,18 +50,9 @@ async fn manifest(instance: &str) -> Result<(Value, Vec<String>), String> {
     let known: Value = if hashes.is_empty() {
         json!({})
     } else {
-        client()
-            .post("https://api.modrinth.com/v2/version_files")
-            .json(&json!({ "hashes": hashes, "algorithm": "sha1" }))
-            .send()
-            .await
-            .map_err(|err| format!("Couldn't reach Modrinth ({err})"))?
-            .json()
-            .await
-            .map_err(e)?
+        crate::installed::mr_post("https://api.modrinth.com/v2/version_files", &json!({ "hashes": hashes, "algorithm": "sha1" })).await?
     };
     let mut listed = Vec::new();
-    let mut left_out = Vec::new();
     for (path, size, sha) in &files {
         let hit = known.get(sha).and_then(|v| v.get("files")).and_then(Value::as_array).and_then(|fs| {
             fs.iter().find(|f| f.pointer("/hashes/sha1").and_then(Value::as_str) == Some(sha.as_str()))
@@ -81,7 +82,7 @@ async fn manifest(instance: &str) -> Result<(Value, Vec<String>), String> {
     };
     let mut deps: HashMap<&str, String> = HashMap::from([("minecraft", inst.version.clone())]);
     if !loader_key.is_empty() {
-        deps.insert(loader_key, inst.loader_version.clone());
+        deps.insert(loader_key, crate::mods::pack_build(&inst.version, &inst.loader_version));
     }
     let name = if inst.name.trim().is_empty() { inst.id.clone() } else { inst.name.clone() };
     Ok((

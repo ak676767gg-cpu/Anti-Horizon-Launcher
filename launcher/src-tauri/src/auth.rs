@@ -280,6 +280,10 @@ pub async fn login_poll(device_code: String, interval: u64, expires_in: u64) -> 
     };
     let account = minecraft(&access, refresh).await?;
     change(|book| {
+        // Closed at the last moment, while Xbox and Minecraft were still answering: nothing is added.
+        if LOGIN.load(Ordering::SeqCst) != ticket {
+            return Err("cancelled".into());
+        }
         book.accounts.retain(|a| a.uuid != account.uuid);
         book.selected = account.uuid.clone();
         book.accounts.push(account);
@@ -405,26 +409,92 @@ async fn minecraft(ms_access: &str, refresh: String) -> Result<Account, String> 
     })
 }
 
+/// One renewal at a time: the window asks for several things at once when it opens, and each used to renew on its own.
+static RENEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// How the last renewal failed, and when: whoever was waiting for it gets the same answer instead of asking again.
+static FAILED: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+
 /// The selected account with a Minecraft token good for the session, refreshed quietly when it is near expiry.
 pub async fn account_for_launch() -> Result<Account, String> {
-    let Account { uuid, refresh_token: refresh, .. } = match in_use(&load()) {
-        None => return Err("Add your Microsoft account (the account button at the top right) before playing.".into()),
-        Some(a) if a.mc_expires > crate::mc::now() + 600 => return Ok(a),
-        Some(a) => a,
+    fresh(None).await
+}
+
+/// The same for one account, selected or not (the one a running game plays as).
+pub async fn account_of(uuid: &str) -> Result<Account, String> {
+    fresh(Some(uuid)).await
+}
+
+async fn fresh(who: Option<&str>) -> Result<Account, String> {
+    let find = || {
+        let book = load();
+        let found = match who {
+            Some(uuid) => book.accounts.iter().find(|a| a.uuid == uuid).cloned(),
+            None => in_use(&book),
+        };
+        found.ok_or_else(|| "Add your Microsoft account (the account button at the top right) before playing.".to_string())
     };
+    // Renewed well before it ends: a game keeps the sign-in it started with, and joining servers needs it. When it can't
+    // be renewed, one that still works is used all the same.
+    let good = |a: &Account| a.mc_expires > crate::mc::now() + 6 * 3600;
+    let works = |a: &Account| a.mc_expires > crate::mc::now() + 60;
+    let lately = |s: u64| FAILED.lock().unwrap().as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(s));
+    let account = find()?;
+    if good(&account) || works(&account) && lately(60) {
+        return Ok(account);
+    }
+    let (_one, waited) = match RENEW.try_lock() {
+        Ok(lock) => (lock, false),
+        Err(_) => (RENEW.lock().await, true),
+    };
+    let account = find()?;
+    if good(&account) {
+        return Ok(account);
+    }
+    if waited && works(&account) && lately(60) {
+        return Ok(account);
+    }
+    if waited {
+        if let Some((_, err)) = FAILED.lock().unwrap().as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(5)) {
+            return Err(err.clone());
+        }
+    }
+    let done = renewed(account.clone()).await;
+    *FAILED.lock().unwrap() = done.as_ref().err().map(|err| (Instant::now(), err.clone()));
+    done.or_else(|err| if works(&account) { Ok(account) } else { Err(err) })
+}
+
+/// Why Microsoft gave no new sign-in: only some answers mean the old one is over.
+fn turned_down(error: &str) -> String {
+    match error {
+        "invalid_grant" | "interaction_required" | "login_required" | "consent_required" => {
+            "Your Microsoft sign-in has expired. Sign out of the account (top right) and add it again.".into()
+        }
+        "" => "Microsoft couldn't renew your sign-in right now. Try again in a minute.".into(),
+        code => format!("Microsoft couldn't renew your sign-in right now ({code}). Try again in a minute."),
+    }
+}
+
+async fn renewed(old: Account) -> Result<Account, String> {
+    let Account { uuid, refresh_token: refresh, .. } = old;
     let cid = client_id()?;
     let form = [("grant_type", "refresh_token"), ("client_id", cid.as_str()), ("refresh_token", refresh.as_str()), ("scope", SCOPE)];
     let resp = client().post(TOKEN).form(&form).send().await.map_err(|err| why(err, "Microsoft"))?;
     if resp.status().is_server_error() {
         return Err(no_way("Microsoft"));
     }
-    let v: Value = resp.json().await.map_err(e)?;
+    // Not even an answer in Microsoft's own form (a hotel's Wi-Fi page, say): nobody was reached.
+    let v: Value = resp.json().await.map_err(|_| no_way("Microsoft"))?;
     let Some(access) = v.get("access_token").and_then(Value::as_str) else {
-        return Err("Your Microsoft sign-in has expired. Sign out of the account (top right) and add it again.".into());
+        return Err(turned_down(v.get("error").and_then(Value::as_str).unwrap_or_default()));
     };
     let fresh = minecraft(access, opt_refresh(&v).unwrap_or(refresh)).await?;
     change(|book| renew(book, &uuid, &fresh))?;
     Ok(fresh)
+}
+
+/// The account that's picked, whether its sign-in still works or not.
+pub fn chosen() -> Option<Account> {
+    in_use(&load())
 }
 
 /// The selected account, or the first when none is.
@@ -469,6 +539,13 @@ fn to_play(answer: Result<Account, String>, kept: Option<Account>) -> Result<(Ac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_some_answers_mean_expired() {
+        assert!(turned_down("invalid_grant").contains("has expired"));
+        assert!(!turned_down("temporarily_unavailable").contains("expired"));
+        assert!(!turned_down("").contains("expired"));
+    }
 
     #[test]
     fn plays_offline_only_after_owning_it() {

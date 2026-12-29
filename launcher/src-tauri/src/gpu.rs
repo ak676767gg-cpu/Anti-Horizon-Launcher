@@ -55,8 +55,14 @@ mod win {
         (ok == 0).then(|| String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)]))
     }
 
+    /// Whether a chip was picked: "let Windows decide" (0) and entries about something else don't count.
+    pub fn picked(v: &str) -> bool {
+        v.contains("GpuPreference=1") || v.contains("GpuPreference=2")
+    }
+
     pub fn set_fast(exe: &str) -> bool {
-        let (key, name, data) = (wide(KEY), wide(exe), wide(FAST));
+        let rest = get(exe).unwrap_or_default().replace("GpuPreference=0;", "");
+        let (key, name, data) = (wide(KEY), wide(exe), wide(&format!("{rest}{FAST}")));
         let mut h: HKEY = std::ptr::null_mut();
         unsafe {
             let made = RegCreateKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, std::ptr::null(), &mut h, std::ptr::null_mut());
@@ -100,7 +106,7 @@ pub fn prefer(java: &std::path::Path, on: bool) {
         let exe = java.to_string_lossy().into_owned();
         let mut made: Vec<String> = crate::store::read_json(&ledger()).unwrap_or_default();
         if on {
-            if win::pair().is_some() && win::get(&exe).is_none() && win::set_fast(&exe) && !made.contains(&exe) {
+            if win::pair().is_some() && !win::get(&exe).is_some_and(|v| win::picked(&v)) && win::set_fast(&exe) && !made.contains(&exe) {
                 made.push(exe);
                 let _ = crate::store::write_json(&ledger(), &made);
             }

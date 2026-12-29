@@ -3,9 +3,9 @@
 // name, version and icon. Files are also recognised on Modrinth by their SHA-1, which gives them a project page and
 // lets them update, whoever put them there.
 use crate::mc::{game_dir, load_instance};
-use crate::mods::{folder, ledger_path, load_ledger, mr_get, mr_loaders, safe_file, Entry, Ledger, FABRIC_API, MODRINTH};
+use crate::mods::{change_ledger, clear_new, folder, load_ledger, mr_get, new_files, mr_loaders, safe_file, Entry, Ledger, FABRIC_API, MODRINTH};
 use crate::net::{self, client, Job};
-use crate::store::{e, text, write_json};
+use crate::store::{e, text};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -34,7 +34,7 @@ static META: LazyLock<Mutex<MetaCache>> = LazyLock::new(|| Mutex::new(HashMap::n
 pub fn meta(path: &Path, kind: &str) -> Meta {
     let Ok(md) = std::fs::metadata(path) else { return Meta::default() };
     if !md.is_file() {
-        return Meta::default();
+        return if kind == "mod" { Meta::default() } else { pack_folder(path).unwrap_or_default() };
     }
     let stamp = (md.len(), md.modified().ok());
     if let Some((len, time, m)) = META.lock().unwrap().get(path) {
@@ -50,7 +50,7 @@ pub fn meta(path: &Path, kind: &str) -> Meta {
 fn read_meta(path: &Path, kind: &str) -> Option<Meta> {
     let mut zip = ZipArchive::new(File::open(path).ok()?).ok()?;
     match kind {
-        "mod" => fabric(&mut zip).or_else(|| quilt(&mut zip)).or_else(|| forge(&mut zip)),
+        "mod" => fabric(&mut zip).or_else(|| quilt(&mut zip)).or_else(|| forge(&mut zip)).or_else(|| old_forge(&mut zip)),
         _ => pack(&mut zip),
     }
 }
@@ -82,10 +82,29 @@ fn icon(zip: &mut ZipArchive<File>, path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    match entry(zip, path, 64 * 1024) {
-        Some(b) if b.starts_with(b"\x89PNG") => format!("data:image/png;base64,{}", base64(&b)),
+    picture(entry(zip, path, 256 * 1024))
+}
+
+fn picture(png: Option<Vec<u8>>) -> String {
+    match png {
+        Some(b) if b.len() <= 256 * 1024 && b.starts_with(b"\x89PNG") => format!("data:image/png;base64,{}", base64(&b)),
         _ => String::new(),
     }
+}
+
+/// Mods for Minecraft 1.12 and older describe themselves in mcmod.info.
+fn old_forge(zip: &mut ZipArchive<File>) -> Option<Meta> {
+    let v = lenient_json(&entry(zip, "mcmod.info", 1 << 20)?)?;
+    let m = v.get("modList").unwrap_or(&v).get(0)?.clone();
+    let plain = |key: &str| Some(text(&m, key)).filter(|t| !t.contains("${")).unwrap_or_default();
+    let path = text(&m, "logoFile");
+    Some(Meta { name: plain("name"), version: plain("version"), description: plain("description"), authors: names(m.get("authorList").or(m.get("authors"))), icon: icon(zip, &path) })
+}
+
+/// A pack that's a folder instead of a zip.
+fn pack_folder(dir: &Path) -> Option<Meta> {
+    let v = lenient_json(&std::fs::read(dir.join("pack.mcmeta")).ok()?)?;
+    Some(Meta { description: flatten_text(v.pointer("/pack/description")), icon: picture(std::fs::read(dir.join("pack.png")).ok()), ..Meta::default() })
 }
 
 /// Mod metadata is hand-written and sometimes has raw line breaks inside strings, which strict JSON refuses.
@@ -280,17 +299,17 @@ pub(crate) async fn mr_post(url: &str, body: &Value) -> Result<Value, String> {
 }
 
 /// Gives files the launcher has no record of (added by hand, or by an older launcher) their Modrinth project, title
-/// and icon, when Modrinth knows them. Returns whether anything was learned.
-pub(crate) async fn identify(files: &[Local], ledger: &mut Ledger) -> Result<bool, String> {
+/// and icon, when Modrinth knows them. Returns the new lines.
+pub(crate) async fn identify(files: &[Local], ledger: &mut Ledger) -> Result<Ledger, String> {
     let unknown: Vec<&Local> = files.iter().filter(|f| !ledger.contains_key(f.file.trim_end_matches(".disabled"))).collect();
     if unknown.is_empty() {
-        return Ok(false);
+        return Ok(Ledger::new());
     }
     let hashes: Vec<&str> = unknown.iter().map(|f| f.sha1.as_str()).collect();
     let versions = mr_post(&format!("{MODRINTH}/version_files"), &json!({ "hashes": hashes, "algorithm": "sha1" })).await?;
     let ids: HashSet<String> = unknown.iter().filter_map(|f| versions.get(&f.sha1).map(|v| text(v, "project_id"))).filter(|s| !s.is_empty()).collect();
     if ids.is_empty() {
-        return Ok(false);
+        return Ok(Ledger::new());
     }
     let ids_json = serde_json::to_string(&ids.iter().collect::<Vec<_>>()).map_err(e)?;
     let resp = client().get(format!("{MODRINTH}/projects")).query(&[("ids", ids_json)]).send().await.map_err(e)?;
@@ -301,17 +320,17 @@ pub(crate) async fn identify(files: &[Local], ledger: &mut Ledger) -> Result<boo
         .flatten()
         .map(|p| (text(p, "id"), (text(p, "title"), text(p, "icon_url"))))
         .collect();
-    let mut learned = false;
+    let mut learned = Ledger::new();
     for f in unknown {
         let Some(v) = versions.get(&f.sha1) else { continue };
         let project = text(v, "project_id");
         let Some((title, icon)) = info.get(&project) else { continue };
-        ledger.insert(
+        learned.insert(
             f.file.trim_end_matches(".disabled").to_string(),
             Entry { source: "modrinth".into(), project, title: title.clone(), icon: icon.clone(), version: text(v, "version_number") },
         );
-        learned = true;
     }
+    ledger.extend(learned.clone());
     Ok(learned)
 }
 
@@ -358,9 +377,12 @@ fn primary(v: &Value) -> Option<&Value> {
 ///
 /// Modrinth's quick answer is the very latest version, whatever its channel. A mod on a full release is only offered
 /// a newer full release (a beta of Sodium is not an update for most people), and only when it really is newer.
-async fn newer(instance: &str, files: &[Local], only: Option<&HashSet<String>>) -> Result<Vec<Newer>, String> {
+///
+/// The second list: files Modrinth doesn't know, so nobody can say whether they're the newest.
+async fn newer(instance: &str, files: &[Local], only: Option<&HashSet<String>>) -> Result<(Vec<Newer>, Vec<String>), String> {
     let inst = load_instance(instance)?;
     let mut out = Vec::new();
+    let mut unknown = Vec::new();
     for kind in ["mod", "resourcepack", "shader"] {
         let group: Vec<&Local> = files.iter().filter(|f| f.kind == kind && only.is_none_or(|o| o.contains(&f.file))).collect();
         if group.is_empty() {
@@ -378,6 +400,7 @@ async fn newer(instance: &str, files: &[Local], only: Option<&HashSet<String>>) 
         let current = mr_post(&format!("{MODRINTH}/version_files"), &json!({ "hashes": hashes, "algorithm": "sha1" })).await?;
         let body = json!({ "hashes": hashes, "algorithm": "sha1", "loaders": loaders, "game_versions": [inst.version] });
         let latest = mr_post(&format!("{MODRINTH}/version_files/update"), &body).await?;
+        unknown.extend(group.iter().filter(|f| current.get(&f.sha1).is_none()).map(|f| f.file.clone()));
         for f in group {
             let (Some(now), Some(top)) = (current.get(&f.sha1), latest.get(&f.sha1)) else { continue };
             let project = text(top, "project_id");
@@ -422,7 +445,14 @@ async fn newer(instance: &str, files: &[Local], only: Option<&HashSet<String>>) 
             });
         }
     }
-    Ok(out)
+    Ok((out, unknown))
+}
+
+#[derive(Serialize)]
+pub struct Checked {
+    updates: Vec<Update>,
+    /// Names of files that aren't on Modrinth, so they couldn't be checked.
+    unchecked: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -440,17 +470,22 @@ pub struct Update {
 
 /// Recognises unknown files on Modrinth, then lists the files that have a newer version.
 #[tauri::command]
-pub async fn check_updates(instance: String) -> Result<Vec<Update>, String> {
+pub async fn check_updates(instance: String) -> Result<Checked, String> {
     let files = local_files(game_dir(&instance)?).await?;
     let mut ledger = load_ledger(&instance);
-    if identify(&files, &mut ledger).await.unwrap_or(false) {
-        write_json(&ledger_path(&instance)?, &ledger)?;
+    let learned = identify(&files, &mut ledger).await.unwrap_or_default();
+    if !learned.is_empty() {
+        change_ledger(&instance, |l| l.extend(learned))?;
     }
-    Ok(newer(&instance, &files, None)
-        .await?
-        .into_iter()
-        .map(|n| Update { file: n.file, kind: n.kind.to_string(), version: n.version, from: n.from, changelog: n.changelog, big: n.big })
-        .collect())
+    let (list, unknown) = newer(&instance, &files, None).await?;
+    let updates = list.into_iter().map(|n| Update { file: n.file, kind: n.kind.to_string(), version: n.version, from: n.from, changelog: n.changelog, big: n.big }).collect();
+    let line = |f: &String| ledger.get(f.trim_end_matches(".disabled"));
+    let unchecked = unknown
+        .iter()
+        .filter(|f| line(f).is_none_or(|x| x.source != "anti-horizon")) // the launcher keeps its own client up to date
+        .map(|f| line(f).map(|x| x.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| f.trim_end_matches(".disabled").to_string()))
+        .collect();
+    Ok(Checked { updates, unchecked })
 }
 
 /// Replaces the given files with their newest versions. Each new file is downloaded and checked before the old one
@@ -465,43 +500,62 @@ pub async fn update_mods(instance: String, files: Vec<String>) -> Result<usize, 
     }
     let only: HashSet<String> = files.into_iter().collect();
     let local = local_files(base.clone()).await?;
-    let list = newer(&instance, &local, Some(&only)).await?;
-    let mut ledger = load_ledger(&instance);
+    let (list, _) = newer(&instance, &local, Some(&only)).await?;
+    let ledger = load_ledger(&instance);
+    let fresh = new_files(&base);
     let mut done = 0;
     let mut failed: Vec<String> = Vec::new();
+    let mut other: Option<String> = None; // why, when it isn't that the game has the file open
     for n in list {
         let dir = base.join(folder(n.kind)?);
         let name = safe_file(&n.name)?;
         let off = n.file.ends_with(".disabled");
         let old = dir.join(&n.file);
-        let job = Job { url: n.url.clone(), path: dir.join(&name), sha1: Some(n.sha1.clone()), size: n.size };
+        let place = dir.join(if off { format!("{name}.disabled") } else { name.clone() });
+        let job = Job { url: n.url.clone(), path: fresh.join(&name), sha1: Some(n.sha1.clone()), size: n.size };
         let old_key = n.file.trim_end_matches(".disabled").to_string();
         let result: Result<(), String> = async {
             net::fetch(&job).await?;
-            if old != job.path {
-                std::fs::remove_file(&old).map_err(|_| "the old file is in use".to_string())?;
+            // The old file is moved aside first: if the game has it open, nothing has changed yet and there's never two
+            // of them. It comes back if the new one can't be put in its place.
+            let aside = fresh.join(format!("{}.old", n.file));
+            let had = old.exists();
+            if had {
+                std::fs::rename(&old, &aside).map_err(|_| "the old file is in use".to_string())?;
             }
-            if off {
-                std::fs::rename(&job.path, dir.join(format!("{name}.disabled"))).map_err(e)?;
+            if let Err(err) = std::fs::rename(&job.path, &place) {
+                if had {
+                    let _ = std::fs::rename(&aside, &old);
+                }
+                return Err(e(err));
             }
+            let _ = std::fs::remove_file(&aside);
             Ok(())
         }
         .await;
         match result {
             Ok(()) => {
-                let before = ledger.remove(&old_key).unwrap_or_default();
-                let fallback = meta(&dir.join(if off { format!("{name}.disabled") } else { name.clone() }), n.kind).name;
-                let title = if before.title.is_empty() { fallback } else { before.title };
-                ledger.insert(name.clone(), Entry { source: "modrinth".into(), project: n.project, title, icon: before.icon, version: n.version });
+                let before = ledger.get(&old_key).cloned().unwrap_or_default();
+                let title = if before.title.is_empty() { meta(&place, n.kind).name } else { before.title };
+                let entry = Entry { source: "modrinth".into(), project: n.project, title, icon: before.icon, version: n.version };
+                change_ledger(&instance, |l| {
+                    l.remove(&old_key);
+                    l.insert(name.clone(), entry);
+                })?;
                 done += 1;
             }
-            Err(_) => failed.push(old_key),
+            Err(why) => {
+                if !why.contains("in use") {
+                    other = Some(why);
+                }
+                failed.push(old_key);
+            }
         }
     }
-    write_json(&ledger_path(&instance)?, &ledger)?;
+    clear_new(&fresh);
     if !failed.is_empty() {
         let names = failed.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-        return Err(format!("Updated {done}, but {} couldn't be replaced ({names}). Close Minecraft and try again.", failed.len()));
+        return Err(format!("Updated {done}, but {} couldn't be ({names}). {}", failed.len(), other.unwrap_or_else(|| "Close Minecraft and try again.".into())));
     }
     Ok(done)
 }

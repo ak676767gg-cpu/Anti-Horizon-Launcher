@@ -29,7 +29,7 @@ fn memory(w: &tauri::WebviewWindow, low: bool) {
     let _ = (w, low);
 }
 
-fn show(app: &AppHandle) {
+pub fn show(app: &AppHandle) {
     HIDDEN.store(false, Ordering::SeqCst);
     let _ = app.remove_tray_by_id(TRAY);
     if let Some(w) = app.get_webview_window("main") {
@@ -73,7 +73,9 @@ fn put_icon(app: &AppHandle) -> tauri::Result<()> {
                 "quit" => app.exit(0),
                 _ => {
                     if let Some(game) = id.strip_prefix("stop:") {
-                        let _ = crate::mc::stop_instance(game.to_string());
+                        // The window asks first: what isn't saved yet would be lost.
+                        show(app);
+                        let _ = tauri::Emitter::emit(app, "ask-stop", game.to_string());
                     }
                 }
             }

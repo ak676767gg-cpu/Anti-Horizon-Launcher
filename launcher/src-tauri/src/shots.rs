@@ -20,17 +20,27 @@ fn is_picture(name: &str) -> bool {
     n.ends_with(".png") || n.ends_with(".jpg") || n.ends_with(".jpeg")
 }
 
+/// Pictures in the folder and in folders inside it ("builds/castle.png").
+fn walk(dir: &std::path::Path, at: &str, depth: u8, out: &mut Vec<(String, std::fs::DirEntry)>) {
+    for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = format!("{at}{}", f.file_name().to_string_lossy());
+        match f.file_type() {
+            Ok(t) if t.is_dir() && depth < 4 => walk(&f.path(), &format!("{name}/"), depth + 1, out),
+            Ok(t) if t.is_file() && is_picture(&name) => out.push((name, f)),
+            _ => {}
+        }
+    }
+}
+
 #[tauri::command(async)]
 pub fn list_screenshots() -> Vec<Shot> {
     let mut out = Vec::new();
     for view in list_instances() {
         let inst = view.inst();
         let Ok(dir) = game_dir(&inst.id).map(|g| g.join("screenshots")) else { continue };
-        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = f.file_name().to_string_lossy().into_owned();
-            if !is_picture(&name) {
-                continue;
-            }
+        let mut found = Vec::new();
+        walk(&dir, "", 0, &mut found);
+        for (name, f) in found {
             let meta = f.metadata().ok();
             out.push(Shot {
                 instance: inst.id.clone(),
@@ -47,7 +57,7 @@ pub fn list_screenshots() -> Vec<Shot> {
 
 fn path(instance: &str, file: &str) -> Result<std::path::PathBuf, String> {
     safe_name(instance)?;
-    let file = safe_file(file)?;
+    let file = file.split('/').map(|part| safe_file(part).map(|p| p.to_string())).collect::<Result<Vec<_>, _>>()?.join("/");
     if !is_picture(&file) {
         return Err("That isn't a screenshot.".into());
     }
@@ -73,6 +83,33 @@ pub fn reveal_screenshot(instance: String, file: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn delete_screenshot(instance: String, file: String) -> Result<(), String> {
     crate::mc::to_recycle_bin(&path(&instance, &file)?)
+}
+
+/// Saves a framed copy (a JPEG in base64, made in the window) beside the screenshot it came from. Answers with its name.
+#[tauri::command(async)]
+pub fn save_framed_screenshot(instance: String, file: String, data: String) -> Result<String, String> {
+    let from = path(&instance, &file)?;
+    let bytes = crate::cosmetics::unbase64(&data)
+        .filter(|b| b.starts_with(&[0xFF, 0xD8, 0xFF]) && b.len() <= 40 * 1024 * 1024)
+        .ok_or("The framed picture couldn't be made.")?;
+    let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    for n in 1..1000 {
+        let name = if n == 1 { format!("{stem}-framed.jpg") } else { format!("{stem}-framed-{n}.jpg") };
+        // create_new never writes over a picture that's already there.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(from.with_file_name(&name)) {
+            Ok(mut f) => {
+                if let Err(err) = std::io::Write::write_all(&mut f, &bytes) {
+                    drop(f);
+                    let _ = std::fs::remove_file(from.with_file_name(&name));
+                    return Err(crate::store::e(err));
+                }
+                return Ok(name);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(crate::store::e(err)),
+        }
+    }
+    Err("There are too many framed copies of this one. Delete a few first.".into())
 }
 
 /// Opens an instance's replays folder (instant replays from the client's replay key).

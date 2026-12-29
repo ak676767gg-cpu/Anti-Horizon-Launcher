@@ -545,6 +545,7 @@ const Preview3D = (() => {
   /** Where the pet floats (model space), wandering a little round its spot at your shoulder. */
   function petSpot(pet, seconds) {
     const at = pet.follow?.at || [-15, -5, 5];
+    if (pet.follow?.sit) return at; // it sits on the shoulder itself
     return [at[0] + Math.sin(seconds * 0.7) * 1.6, at[1] + Math.sin(seconds * 1.3) * 1.2, at[2] + Math.cos(seconds * 0.5) * 1.4];
   }
 
@@ -636,10 +637,11 @@ const Preview3D = (() => {
       gl.linkProgram(prog);
       this.buf = gl.createBuffer();
       this.textures = new Map();
+      this.tries = new Map(); // how often each one failed to load
       this.slots = {}; // where the shader keeps each setting
     }
 
-    texture(url, smooth) {
+    texture(url, smooth, skin = false) {
       if (!url) return null;
       let t = this.textures.get(url);
       if (t) return t.ready ? t : null;
@@ -650,7 +652,7 @@ const Preview3D = (() => {
       img.onload = () => {
         gl.bindTexture(gl.TEXTURE_2D, t.tex);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, smooth ? img : skin ? wholeSkin(plainHat(img)) : plainHat(img));
         const f = smooth ? gl.LINEAR : gl.NEAREST;
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
@@ -660,8 +662,19 @@ const Preview3D = (() => {
         t.height = img.height;
         this.onReady?.();
       };
+      img.onerror = () => this.again(url, () => { if (this.textures.get(url) === t) { this.textures.delete(url); gl.deleteTexture(t.tex); } });
       img.src = url;
       return null;
+    }
+
+    /** A picture or clip that didn't load is dropped after a moment, so the next frame asks for it again: soon at first, then once a minute. */
+    again(key, drop) {
+      const tries = (this.tries.get(key) || 0) + 1;
+      this.tries.set(key, tries);
+      setTimeout(() => {
+        drop();
+        this.onReady?.();
+      }, tries > 3 ? 60_000 : 2000 * tries);
     }
 
     /** A rigged wing's rig, fetched the first time it's needed (null until it's here). */
@@ -669,7 +682,7 @@ const Preview3D = (() => {
       const r = this.rigs.get(id);
       if (r) return r === "loading" ? null : r;
       this.rigs.set(id, "loading");
-      fetch(`${this.base}rigs/${id}.json`).then((res) => res.json()).then((j) => { this.rigs.set(id, j); this.onReady?.(); }).catch(() => this.rigs.delete(id));
+      fetch(`${this.base}rigs/${id}.json`).then((res) => res.json()).then((j) => { this.rigs.set(id, j); this.onReady?.(); }).catch(() => this.again(`rig ${id}`, () => this.rigs.delete(id)));
       return null;
     }
 
@@ -699,6 +712,19 @@ const Preview3D = (() => {
 
     interact() {
       let drag = null;
+      // With the keyboard: the arrow keys turn it.
+      this.canvas.tabIndex = 0;
+      this.canvas.setAttribute("role", "img");
+      this.canvas.setAttribute("aria-label", "The character. Turn it with the arrow keys.");
+      this.canvas.addEventListener("keydown", (ev) => {
+        const [yaw, pitch] = { ArrowLeft: [-15, 0], ArrowRight: [15, 0], ArrowUp: [0, -6], ArrowDown: [0, 6] }[ev.key] || [];
+        if (yaw == null || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+        ev.preventDefault();
+        this.spin = false;
+        this.turnTo = null;
+        this.yaw += yaw;
+        this.pitch = Math.max(-30, Math.min(40, this.pitch + pitch));
+      });
       this.canvas.addEventListener("pointerdown", (ev) => {
         drag = { x: ev.clientX, y: ev.clientY, yaw: this.yaw, pitch: this.pitch };
         this.canvas.setPointerCapture(ev.pointerId);
@@ -723,7 +749,7 @@ const Preview3D = (() => {
       gl.viewport(0, 0, w, h);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const skin = this.texture(this.skin, false);
+      const skin = this.texture(this.skin, false, true);
       if (!skin) return;
       const L = this.look;
       const tex = (kind, id, smooth = true) => (id ? this.texture(`${this.base}${kind}/${id}.png`, smooth) : null);
@@ -781,8 +807,9 @@ const Preview3D = (() => {
       const pet = this.pets[L.pet];
       if (pet) {
         const spot = petSpot(pet, seconds), sc = pet.scale || 1;
-        const place = chain(T(...spot), RY(deg(pet.follow?.turn ?? 0) + Math.sin(seconds * 0.6) * 0.15), S(sc, sc, sc));
-        rigDraw(batches, this.rig(`pet/${L.pet}`), tex("pet", L.pet, false), mul(FLIP, place), seconds, walking ? "swim" : "idle");
+        const sit = !!pet.follow?.sit;
+        const place = chain(T(...spot), RY(deg(pet.follow?.turn ?? 0) + (sit ? 0 : Math.sin(seconds * 0.6) * 0.15)), S(sc, sc, sc));
+        rigDraw(batches, this.rig(`pet/${L.pet}`), tex("pet", L.pet, false), mul(sit ? BODY : FLIP, place), seconds, walking ? "swim" : "idle");
         const bub = pet.bubbles;
         if (bub && seconds >= this.nextBubble && tex("pet", L.pet, false)) {
           this.nextBubble = seconds + rnd(bub.every[0], bub.every[1]);
@@ -872,7 +899,14 @@ const Preview3D = (() => {
         this.videos.set(id, v);
         this.textures.set(`video:${id}`, v);
         Object.assign(v.el, { muted: true, loop: true, playsInline: true });
-        this.videoUrl(id).then((src) => { v.el.src = src; v.el.play().catch(() => {}); }).catch(() => {});
+        const failed = () => this.again(`video:${id}`, () => {
+          if (this.videos.get(id) !== v) return;
+          this.videos.delete(id);
+          this.textures.delete(`video:${id}`);
+          gl.deleteTexture(v.tex);
+        });
+        v.el.onerror = failed;
+        this.videoUrl(id).then((src) => { v.el.src = src; v.el.play().catch(() => {}); }).catch(failed);
       }
       if (v.el.readyState < 2) return v.ready ? v : null;
       const gl = this.gl;
@@ -929,6 +963,40 @@ const Preview3D = (() => {
     fill("#d8bc8d", 20, 20, 8, 1); // collar
     fill("#d8bc8d", 4, 20, 4, 1); fill("#d8bc8d", 20, 52, 4, 1); // belt line on legs
     return c.toDataURL("image/png");
+  }
+
+  /** Old skins (64 by 32) often have their whole hat part painted over. The game leaves the hat off then, and so does this. */
+  function plainHat(img) {
+    if (img.width !== 64 || img.height !== 32) return img;
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 32;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    if (!g.getImageData(32, 0, 32, 32).data.some((v, n) => n % 4 === 3 && v < 128)) g.clearRect(32, 0, 32, 32);
+    return c;
+  }
+
+  /** Skins from before 2014 (64 by 32) have one arm and one leg: the game mirrors them for the left side, and so does this. */
+  function wholeSkin(img) {
+    if (img.width !== 64 || img.height !== 32) return img;
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d");
+    g.drawImage(img, 0, 0);
+    const flip = (x, y, dx, dy, w, h) => {
+      g.save();
+      g.translate(x + dx + w, y + dy);
+      g.scale(-1, 1);
+      g.drawImage(img, x, y, w, h, 0, 0, w, h);
+      g.restore();
+    };
+    // Each patch of the right leg, then of the right arm, to its place on the left one.
+    flip(4, 16, 16, 32, 4, 4); flip(8, 16, 16, 32, 4, 4);
+    flip(0, 20, 24, 32, 4, 12); flip(4, 20, 16, 32, 4, 12); flip(8, 20, 8, 32, 4, 12); flip(12, 20, 16, 32, 4, 12);
+    flip(44, 16, -8, 32, 4, 4); flip(48, 16, -8, 32, 4, 4);
+    flip(40, 20, 0, 32, 4, 12); flip(44, 20, -8, 32, 4, 12); flip(48, 20, -16, 32, 4, 12); flip(52, 20, -8, 32, 4, 12);
+    return c;
   }
 
   return { Viewer, mannequin };

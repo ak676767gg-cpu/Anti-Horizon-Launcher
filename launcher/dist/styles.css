@@ -18,10 +18,13 @@
 /* Under the Christmas theme the gold accent becomes holly red, everywhere at once: lighter than the buttons' red so
    words in it still read (4.7:1 on the lightest block, 7:1 for dark words on it). */
 :root[data-theme="christmas"]{--gold:#ff7366;--gold-hi:#ff958a;--gold-rgb:255,115,102}
+/* The New Year theme is black and gold: the page itself goes to plain black, the gold stays as it is. */
+:root[data-theme="newyear"] .stars{opacity:.45}
 *,*::before,*::after{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--void);color:var(--bone);font:400 14px/1.5 var(--sans);overflow:hidden;-webkit-font-smoothing:antialiased;user-select:none;cursor:default}
-input,select{user-select:text}
+input,select,.toast span,.form-error,#fr-error,#login-state,#crash-detail{user-select:text}
+.toast span,.form-error,#crash-detail{cursor:text}
 button,input,select{font:inherit;color:inherit}
 button,select,summary,label:has(input[type=checkbox]){cursor:pointer}
 button:disabled,select:disabled{cursor:not-allowed}
@@ -217,7 +220,7 @@ dialog.console{width:min(1120px,calc(100vw - 48px));height:min(740px,calc(100vh 
 .irow{display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:14px;min-height:58px;padding:9px 12px 9px 14px;transition:background .2s}
 .irow+.irow{border-top:1px solid rgba(255,255,255,.07)}
 .irow:hover{background:rgba(255,255,255,.035)}
-.irow.is-off .irow-main,.irow.is-off .thumb{opacity:.42}
+.irow.is-off .irow-main{opacity:.72}.irow.is-off .thumb{opacity:.42}
 .thumb-sm{width:36px;height:36px}
 .thumb-sm.thumb-empty{font-size:15px}
 .irow-main{min-width:0}
@@ -530,6 +533,9 @@ dialog.inst-dialog{width:min(1040px,calc(100vw - 48px));height:min(760px,calc(10
 .shot-meta strong{overflow:hidden;font-size:12.5px;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
 .shot-meta span{color:var(--mute);font-size:11.5px}
 .shot-tools{display:flex;flex:none;gap:2px}
+dialog.frame-dialog{width:min(860px,calc(100vw - 48px))}
+.frame-dialog canvas{display:block;justify-self:center;max-width:100%;max-height:calc(100vh - 290px);background:#000}
+.frame-opts{display:flex;flex-wrap:wrap;gap:8px}
 
 /* Storage, in Settings. */
 .storage{display:grid}

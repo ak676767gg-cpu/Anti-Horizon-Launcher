@@ -1,0 +1,78 @@
+# Builds the small Anti Horizon Installer for macOS and Linux. It gets the newest launcher by itself, so it isn't part
+# of every release: this runs only when someone starts it by hand.
+name: Installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: macOS (Apple silicon and Intel)
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build
+        working-directory: launcher/installer
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.15"
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+      - name: Package
+        working-directory: launcher/installer
+        run: |
+          APP="disk/Anti Horizon Installer.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" out
+          lipo -create -output "$APP/Contents/MacOS/anti-horizon-installer" target/{aarch64,x86_64}-apple-darwin/release/anti-horizon-installer
+          cp mac/Info.plist "$APP/Contents/Info.plist"
+          cp assets/icon.icns "$APP/Contents/Resources/icon.icns"
+          codesign --force --sign - "$APP"
+          codesign --verify --strict "$APP"
+          hdiutil create -volname "Anti Horizon Installer" -srcfolder disk -format UDZO out/Anti-Horizon-Installer-mac.dmg
+          (cd out && shasum -a 256 *)
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: launcher/installer/out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer-mac
+          path: launcher/installer/out/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build
+        working-directory: launcher/installer
+        run: cargo build --release --locked
+      - name: Package
+        working-directory: launcher/installer
+        # In a .tar.gz the file stays allowed to run, which a plain download doesn't.
+        run: |
+          mkdir -p out disk
+          cp target/release/anti-horizon-installer "disk/Anti-Horizon-Installer"
+          chmod 755 disk/Anti-Horizon-Installer
+          tar -czf out/Anti-Horizon-Installer-linux.tar.gz -C disk Anti-Horizon-Installer
+          (cd out && sha256sum *)
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: launcher/installer/out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer-linux
+          path: launcher/installer/out/*
+          if-no-files-found: error

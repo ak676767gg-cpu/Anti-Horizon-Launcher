@@ -47,6 +47,10 @@ fn servers(instance: &str) -> Vec<Server> {
         .into_iter()
         .flatten()
         .filter_map(|s| {
+            // Ones joined by typing the address: the game keeps them, but not in the list you see.
+            if s.get("hidden").and_then(Value::as_i64) == Some(1) {
+                return None;
+            }
             let address = s.get("ip")?.as_str()?.trim().to_string();
             if address.is_empty() {
                 return None;
@@ -77,6 +81,24 @@ fn nbt(b: &[u8]) -> Option<Map<String, Value>> {
     }
 }
 
+/// Java's own way of writing text: like UTF-8, but an emoji is two halves of three bytes each, and a zero is two bytes.
+fn java_text(b: &[u8]) -> String {
+    let mut units: Vec<u16> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let at = |n: usize| b.get(i + n).map_or(0, |x| (x & 0x3f) as u16);
+        let (unit, size) = match b[i] {
+            c if c < 0x80 => (c as u16, 1),
+            c if c >> 5 == 0b110 => (((c & 0x1f) as u16) << 6 | at(1), 2),
+            c if c >> 4 == 0b1110 => (((c & 0x0f) as u16) << 12 | at(1) << 6 | at(2), 3),
+            _ => (0xfffd, 1),
+        };
+        units.push(unit);
+        i += size;
+    }
+    String::from_utf16_lossy(&units)
+}
+
 struct Nbt<'a> {
     b: &'a [u8],
     i: usize,
@@ -102,7 +124,7 @@ impl Nbt<'_> {
     }
     fn string(&mut self) -> Option<String> {
         let n = self.u16()? as usize;
-        Some(String::from_utf8_lossy(self.take(n)?).into_owned())
+        Some(java_text(self.take(n)?))
     }
     fn value(&mut self, tag: u8, depth: u32) -> Option<Value> {
         if depth > 32 {
@@ -225,8 +247,86 @@ fn srv(host: &str) -> Option<(String, u16)> {
     found
 }
 
+/// The same on a Mac or Linux: asked straight from the DNS server this computer uses.
 #[cfg(not(windows))]
-fn srv(_host: &str) -> Option<(String, u16)> {
+fn srv(host: &str) -> Option<(String, u16)> {
+    let conf = std::fs::read_to_string("/etc/resolv.conf").ok()?;
+    let servers = conf.lines().filter_map(|l| l.trim().strip_prefix("nameserver")?.trim().parse::<std::net::IpAddr>().ok()).take(2);
+    for server in servers {
+        let any = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        let Ok(socket) = std::net::UdpSocket::bind(any) else { continue };
+        let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+        let id = crate::mc::now_nanos() as u16;
+        let Some(ask) = srv_question(id, &format!("_minecraft._tcp.{host}")) else { return None };
+        if socket.connect((server, 53)).is_err() || socket.send(&ask).is_err() {
+            continue;
+        }
+        let mut buf = [0u8; 1500];
+        if let Ok(n) = socket.recv(&mut buf) {
+            return srv_answer(&buf[..n], id);
+        }
+    }
+    None
+}
+
+/// A DNS question for a name's SRV record.
+#[cfg(any(not(windows), test))]
+fn srv_question(id: u16, name: &str) -> Option<Vec<u8>> {
+    let mut out = id.to_be_bytes().to_vec();
+    out.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]); // one question, please look it up for me
+    for label in name.trim_end_matches('.').split('.') {
+        if label.is_empty() || label.len() > 63 || !label.is_ascii() {
+            return None;
+        }
+        out.push(label.len() as u8);
+        out.extend(label.as_bytes());
+    }
+    out.extend([0, 0, 33, 0, 1]);
+    Some(out)
+}
+
+/// A name inside a DNS answer (which can point back to one written earlier), and where the text goes on after it.
+#[cfg(any(not(windows), test))]
+fn dns_name(msg: &[u8], mut at: usize) -> Option<(String, usize)> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut after = None;
+    for _ in 0..64 {
+        let len = *msg.get(at)? as usize;
+        if len == 0 {
+            return Some((labels.join("."), after.unwrap_or(at + 1)));
+        }
+        if len & 0xC0 == 0xC0 {
+            after = after.or(Some(at + 2));
+            at = (len & 0x3F) << 8 | *msg.get(at + 1)? as usize;
+        } else {
+            labels.push(String::from_utf8_lossy(msg.get(at + 1..at + 1 + len)?).into_owned());
+            at += 1 + len;
+        }
+    }
+    None
+}
+
+/// The host and port in the first SRV record of a DNS answer.
+#[cfg(any(not(windows), test))]
+fn srv_answer(msg: &[u8], id: u16) -> Option<(String, u16)> {
+    let two = |at: usize| Some(u16::from_be_bytes([*msg.get(at)?, *msg.get(at + 1)?]));
+    if two(0)? != id || two(2)? & 0x8000 == 0 {
+        return None;
+    }
+    let mut at = 12;
+    for _ in 0..two(4)? {
+        at = dns_name(msg, at)?.1 + 4;
+    }
+    for _ in 0..two(6)? {
+        at = dns_name(msg, at)?.1;
+        let (kind, len) = (two(at)?, two(at + 8)? as usize);
+        at += 10;
+        if kind == 33 {
+            let host = dns_name(msg, at + 6)?.0;
+            return (!host.is_empty()).then_some((host, two(at + 4)?));
+        }
+        at += len;
+    }
     None
 }
 
@@ -306,8 +406,13 @@ fn ask(address: &str) -> Result<Status, String> {
             (host, port) = (h, p);
         }
     }
-    let target = (host.as_str(), port).to_socket_addrs().map_err(|_| "Can't find that server".to_string())?.next().ok_or("Can't find that server")?;
-    let mut s = TcpStream::connect_timeout(&target, Duration::from_secs(4)).map_err(|_| "Offline".to_string())?;
+    // Every address it has: the first is often IPv6, which not every connection can reach.
+    let mut targets: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|_| "Can't find that server".to_string())?.collect();
+    targets.dedup();
+    if targets.is_empty() {
+        return Err("Can't find that server".into());
+    }
+    let mut s = targets.iter().take(4).find_map(|t| TcpStream::connect_timeout(t, Duration::from_secs(4)).ok()).ok_or("Offline")?;
     s.set_read_timeout(Some(Duration::from_secs(4))).map_err(e)?;
     s.set_write_timeout(Some(Duration::from_secs(4))).map_err(e)?;
 
@@ -374,7 +479,9 @@ pub fn quick_args(merged: &Value, game: &std::path::Path, quick: &Quick) -> Vec<
         if modern {
             return vec!["--quickPlayMultiplayer".into(), server.to_string()];
         }
-        let (host, port, _) = split(server);
+        // These versions don't look up where a bare name points to, so it's done here.
+        let (host, port, given) = split(server);
+        let (host, port) = if given { (host, port) } else { srv(&host).unwrap_or((host, port)) };
         return vec!["--server".into(), host, "--port".into(), port.to_string()];
     }
     Vec::new()
@@ -382,6 +489,22 @@ pub fn quick_args(merged: &Value, game: &std::path::Path, quick: &Quick) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_a_dns_answer() {
+        let ask = super::srv_question(7, "_minecraft._tcp.example.com").unwrap();
+        assert_eq!(&ask[..6], &[0, 7, 1, 0, 0, 1]);
+        let mut answer = ask.clone();
+        (answer[2], answer[7]) = (0x81, 1);
+        // Its name points back to the question; the record: priority 0, weight 5, port 25570, "play" + the question's example.com.
+        answer.extend([0xC0, 12, 0, 33, 0, 1, 0, 0, 0, 60, 0, 13, 0, 0, 0, 5]);
+        answer.extend(25570u16.to_be_bytes());
+        answer.extend([4, b'p', b'l', b'a', b'y', 0xC0, 28]);
+        assert_eq!(super::srv_answer(&answer, 7), Some(("play.example.com".into(), 25570)));
+        assert_eq!(super::srv_answer(&answer, 8), None);
+        assert_eq!(super::srv_answer(&answer[..30], 7), None);
+        assert_eq!(super::srv_answer(&ask, 7), None);
+    }
+
     use super::*;
 
     #[test]

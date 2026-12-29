@@ -61,6 +61,36 @@ fn unused_versions(list: &[Instance]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Sounds and textures, and Javas, that no version still in use asks for. Nothing when a list they're looked up in can't
+/// be read: then it isn't sure.
+fn loose(list: &[Instance]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let assets = root().join("assets");
+    let (mut indexes, mut javas) = (HashSet::new(), HashSet::from(["manifests".to_string(), "java-runtime-delta".to_string()]));
+    for id in used_versions(list) {
+        let Some(v) = read_json::<Value>(&root().join("versions").join(&id).join(format!("{id}.json"))) else { continue };
+        for (at, set) in [("/assetIndex/id", &mut indexes), ("/javaVersion/component", &mut javas)] {
+            set.extend(v.pointer(at).and_then(Value::as_str).map(String::from));
+        }
+        if v.get("inheritsFrom").is_none() && v.get("javaVersion").is_none() {
+            javas.insert("jre-legacy".into());
+        }
+    }
+    let java = std::fs::read_dir(root().join("runtime")).into_iter().flatten().flatten().map(|d| d.path())
+        .filter(|p| p.is_dir() && !javas.contains(&*p.file_name().unwrap_or_default().to_string_lossy())).collect();
+    let mut wanted = HashSet::new();
+    for id in &indexes {
+        let path = assets.join("indexes").join(format!("{id}.json"));
+        if !path.exists() {
+            continue; // not downloaded yet
+        }
+        let Some(v) = read_json::<Value>(&path) else { return (Vec::new(), java) };
+        wanted.extend(v.get("objects").and_then(Value::as_object).into_iter().flat_map(|o| o.values()).filter_map(|o| o.get("hash")?.as_str().map(String::from)));
+    }
+    let files = std::fs::read_dir(assets.join("objects")).into_iter().flatten().flatten().flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .filter(|f| !wanted.contains(&*f.file_name().to_string_lossy())).map(|f| f.path()).collect();
+    (files, java)
+}
+
 /// Each instance's logs and crash reports.
 fn log_dirs(list: &[Instance]) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -98,6 +128,7 @@ pub fn storage_usage() -> Value {
         .collect();
     instances.sort_by_key(|i| std::cmp::Reverse(i.total));
     let unused: Vec<PathBuf> = unused_versions(&list);
+    let (sounds, javas) = loose(&list);
     let logs: u64 = log_dirs(&list).iter().map(|d| size_of(d)).sum();
     json!({
         "instances": instances,
@@ -108,7 +139,7 @@ pub fn storage_usage() -> Value {
         "cache": size_of(&root().join("cache")),
         "logs": logs,
         "unused": unused.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>(),
-        "unusedSize": unused.iter().map(|p| size_of(p)).sum::<u64>(),
+        "unusedSize": unused.iter().chain(&sounds).chain(&javas).map(|p| size_of(p)).sum::<u64>(),
     })
 }
 
@@ -128,6 +159,9 @@ pub fn storage_clean(what: String) -> Result<Cleaned, String> {
     if list.iter().any(|i| crate::mc::is_running(&i.id)) && what != "cache" {
         return Err("Close Minecraft first.".into());
     }
+    if what == "cache" && crate::mods::packs_busy() {
+        return Err("A modpack is being installed from there. Try again when it's done.".into());
+    }
     let targets: Vec<PathBuf> = match what.as_str() {
         // The newest log of each instance stays (it's the one the crash helper reads).
         "logs" => log_dirs(&list)
@@ -136,7 +170,16 @@ pub fn storage_clean(what: String) -> Result<Cleaned, String> {
             .filter(|p| p.file_name().map(|n| n != "latest.log").unwrap_or(false))
             .collect(),
         "cache" => std::fs::read_dir(root().join("cache")).into_iter().flatten().flatten().map(|f| f.path()).collect(),
-        "versions" => unused_versions(&list),
+        "versions" => {
+            let (sounds, javas) = loose(&list);
+            // Thousands of small files: they go to the bin as one folder.
+            let bag = root().join("assets").join("unused");
+            for f in &sounds {
+                let _ = std::fs::create_dir_all(&bag);
+                let _ = std::fs::rename(f, bag.join(f.file_name().unwrap_or_default()));
+            }
+            unused_versions(&list).into_iter().chain(javas).chain(bag.is_dir().then_some(bag)).collect()
+        }
         _ => return Err("Nothing to clear there.".into()),
     };
     let mut done = Cleaned::default();

@@ -78,10 +78,18 @@ async fn read_profile(token: &str) -> Result<Profile, String> {
         .and_then(Value::as_array)
         .and_then(|s| s.iter().find(|x| x.get("state").and_then(Value::as_str) == Some("ACTIVE")).cloned());
     let (variant, skin) = match active {
-        Some(s) => (
-            s.get("variant").and_then(Value::as_str).unwrap_or("CLASSIC").to_lowercase(),
-            picture(s.get("url").and_then(Value::as_str).unwrap_or_default()).await,
-        ),
+        Some(s) => {
+            let url = s.get("url").and_then(Value::as_str).unwrap_or_default();
+            let mut skin = picture(url).await;
+            if skin.is_empty() {
+                skin = picture(url).await;
+            }
+            // No picture isn't no skin: the account has one, it just didn't come through.
+            if skin.is_empty() {
+                return Err("Your skin's picture didn't load. Check your connection, then open the Wardrobe again.".into());
+            }
+            (s.get("variant").and_then(Value::as_str).unwrap_or("CLASSIC").to_lowercase(), skin)
+        }
         None => ("classic".into(), String::new()),
     };
     let none = Vec::new();
@@ -95,6 +103,17 @@ async fn read_profile(token: &str) -> Result<Profile, String> {
     }))
     .await;
     Ok(Profile { name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), variant, skin, capes })
+}
+
+/// The profile after a change that went through. If it can't be read back, the change isn't called a failure.
+async fn changed(token: &str, what: &str) -> Result<Profile, String> {
+    for wait in [0, 1, 2] {
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        if let Ok(p) = read_profile(token).await {
+            return Ok(p);
+        }
+    }
+    Err(format!("{what}, but Minecraft didn't answer when it was read back. Open the Wardrobe again in a minute to see it."))
 }
 
 /// The selected account's skin and capes.
@@ -138,7 +157,7 @@ pub async fn upload_skin(request: tauri::ipc::Request<'_>) -> Result<Profile, St
         .await
         .map_err(|err| format!("Couldn't reach Minecraft ({err})"))?;
     check(r).await?;
-    read_profile(&acct.mc_token).await
+    changed(&acct.mc_token, "Your skin was changed").await
 }
 
 /// Back to the default skin.
@@ -147,7 +166,7 @@ pub async fn reset_skin() -> Result<Profile, String> {
     let acct = account_for_launch().await?;
     let r = client().delete(format!("{PROFILE}/skins/active")).bearer_auth(&acct.mc_token).send().await.map_err(e)?;
     check(r).await?;
-    read_profile(&acct.mc_token).await
+    changed(&acct.mc_token, "Your skin was reset").await
 }
 
 /// Wears one of the account's capes, or none (empty id).
@@ -162,7 +181,7 @@ pub async fn set_cape(id: String) -> Result<Profile, String> {
     }
     .map_err(e)?;
     check(r).await?;
-    read_profile(&acct.mc_token).await
+    changed(&acct.mc_token, "Your cape was changed").await
 }
 
 // ---------------------------------------------------------------- the skin library: default skins and skin packs
@@ -200,8 +219,8 @@ pub fn default_skins() -> Vec<LibSkin> {
         .filter(|p| p.is_file())
         .collect();
     jars.sort_by_key(|p| std::cmp::Reverse(std::fs::metadata(p).and_then(|m| m.modified()).ok()));
-    for jar in jars {
-        let Ok(file) = std::fs::File::open(&jar) else { continue };
+    for jar in &jars {
+        let Ok(file) = std::fs::File::open(jar) else { continue };
         let Ok(mut zip) = zip::ZipArchive::new(file) else { continue };
         let mut out = Vec::new();
         for (style, variant) in [("wide", "classic"), ("slim", "slim")] {
@@ -219,6 +238,22 @@ pub fn default_skins() -> Vec<LibSkin> {
             return out;
         }
     }
+    // Versions before 1.19.3 only have two characters, kept in another place.
+    for jar in &jars {
+        let Ok(file) = std::fs::File::open(jar) else { continue };
+        let Ok(mut zip) = zip::ZipArchive::new(file) else { continue };
+        let mut out = Vec::new();
+        for (name, title, variant) in [("steve", "Steve", "classic"), ("alex", "Alex", "slim")] {
+            let Ok(mut f) = zip.by_name(&format!("assets/minecraft/textures/entity/{name}.png")) else { continue };
+            let mut b = Vec::new();
+            if std::io::Read::read_to_end(&mut f, &mut b).is_ok() && is_skin(&b) {
+                out.push(LibSkin { id: name.into(), name: title.into(), variant: variant.into(), data: png_url(&b) });
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
     Vec::new()
 }
 
@@ -227,13 +262,25 @@ fn library() -> std::path::PathBuf {
 }
 
 fn clean(s: &str) -> String {
-    let c: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
+    let c: String = s.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' { c } else { '_' }).collect();
     let c = c.trim().chars().take(48).collect::<String>();
     if c.is_empty() {
         "Skin".into()
     } else {
         c
     }
+}
+
+/// A name from a header, where anything but plain letters travels as %-codes.
+fn from_header(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let code = (b[i] == b'%').then(|| b.get(i + 1..i + 3)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(code.unwrap_or(b[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn is_skin(b: &[u8]) -> bool {
@@ -279,7 +326,7 @@ pub fn add_to_library(request: tauri::ipc::Request<'_>) -> Result<Vec<Pack>, Str
     if !is_skin(png) {
         return Err("That isn't a 64 by 64 Minecraft skin.".into());
     }
-    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(from_header).unwrap_or_default();
     let dir = library().join(clean(&header("x-pack")));
     std::fs::create_dir_all(&dir).map_err(e)?;
     let base = clean(&header("x-name"));
@@ -302,11 +349,17 @@ pub fn import_skin_pack(request: tauri::ipc::Request<'_>) -> Result<Vec<Pack>, S
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("No file came through.".into());
     };
-    let name = clean(request.headers().get("x-name").and_then(|v| v.to_str().ok()).unwrap_or("Skin pack"));
+    let name = clean(&request.headers().get("x-name").and_then(|v| v.to_str().ok()).map(from_header).unwrap_or_else(|| "Skin pack".into()));
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes.clone())).map_err(|_| "That isn't a .zip file.".to_string())?;
-    let dir = library().join(&name);
+    // A pack with this name that's here already stays as it is.
+    let mut dir = library().join(&name);
+    let mut n = 2;
+    while dir.exists() {
+        dir = library().join(format!("{name} {n}"));
+        n += 1;
+    }
     std::fs::create_dir_all(&dir).map_err(e)?;
-    let mut added = 0;
+    let mut added = std::collections::HashSet::new();
     for i in 0..zip.len() {
         let Ok(mut f) = zip.by_index(i) else { continue };
         let fname = f.name().rsplit('/').next().unwrap_or("").to_string();
@@ -315,12 +368,18 @@ pub fn import_skin_pack(request: tauri::ipc::Request<'_>) -> Result<Vec<Pack>, S
         }
         let mut b = Vec::new();
         if std::io::Read::read_to_end(&mut f, &mut b).is_ok() && is_skin(&b) {
-            let stem = &fname[..fname.len() - 4];
-            std::fs::write(dir.join(format!("{}.png", clean(stem))), &b).map_err(e)?;
-            added += 1;
+            // Two skins with one name, in different folders of the file, both come along.
+            let stem = clean(&fname[..fname.len() - 4]);
+            let mut name = stem.clone();
+            let mut n = 2;
+            while !added.insert(name.to_lowercase()) {
+                name = format!("{stem} {n}");
+                n += 1;
+            }
+            std::fs::write(dir.join(format!("{name}.png")), &b).map_err(e)?;
         }
     }
-    if added == 0 {
+    if added.is_empty() {
         let _ = std::fs::remove_dir(&dir);
         return Err("No Minecraft skins (64 by 64 PNGs) in that file.".into());
     }
@@ -329,8 +388,11 @@ pub fn import_skin_pack(request: tauri::ipc::Request<'_>) -> Result<Vec<Pack>, S
 
 #[tauri::command]
 pub fn delete_library_skin(pack: String, id: String) -> Result<Vec<Pack>, String> {
-    let dir = library().join(clean(&pack));
-    let _ = std::fs::remove_file(dir.join(crate::mods::safe_file(&id)?));
+    let dir = library().join(crate::mods::safe_file(&pack)?);
+    let file = dir.join(crate::mods::safe_file(&id)?);
+    if file.is_file() {
+        crate::mc::to_recycle_bin(&file)?;
+    }
     if std::fs::read_dir(&dir).map(|mut d| d.next().is_none()).unwrap_or(false) {
         let _ = std::fs::remove_dir(&dir);
     }
@@ -340,7 +402,7 @@ pub fn delete_library_skin(pack: String, id: String) -> Result<Vec<Pack>, String
 /// A whole pack goes to the Recycle Bin.
 #[tauri::command]
 pub fn delete_skin_pack(pack: String) -> Result<Vec<Pack>, String> {
-    let dir = library().join(clean(&pack));
+    let dir = library().join(crate::mods::safe_file(&pack)?);
     if dir.is_dir() {
         crate::mc::to_recycle_bin(&dir)?;
     }

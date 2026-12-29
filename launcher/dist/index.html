@@ -29,6 +29,7 @@
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4"/></symbol>
+    <symbol id="i-frame" viewBox="0 0 24 24"><path d="M3.5 4.5h17v15h-17zM6.5 7.5h11v7h-11z"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/></symbol>
@@ -52,6 +53,7 @@
   <canvas class="stars" id="stars-near"></canvas>
   <span class="meteor" id="meteor"></span>
   <canvas class="snow" id="snow" hidden></canvas>
+  <canvas class="fire" id="fire" hidden></canvas>
   <div class="art none" id="art"><div class="art-fade" id="art-fade"><div class="art-in" id="art-in"></div><div class="art-shade"></div></div></div>
   <div class="you" id="you"><canvas width="600" height="600"></canvas></div>
 </div>
@@ -246,7 +248,7 @@
           <label class="switch"><input type="checkbox" id="s-jei"><span></span></label>
         </div>
         <div class="setting">
-          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD, pets and trails) to every Fabric version you have on 1.21 to 1.21.11 or 26.1 to 26.4.1 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
+          <div><label for="s-client">Anti Horizon client in every version</label><p>Adds the client (Right Shift menu, HUD, pets and trails) to every Fabric version you have on 1.20 to 1.21.11 or 26.1 to 26.4.1 when you press Play, with Fabric API if it's missing. Off: the launcher leaves your versions as they are.</p></div>
           <label class="switch"><input type="checkbox" id="s-client"><span></span></label>
         </div>
         <div class="setting">
@@ -269,9 +271,9 @@
           <div><label for="s-intro">Startup animation</label><p>The falling star and the name when the launcher starts. A click or any key skips it.</p></div>
           <label class="switch"><input type="checkbox" id="s-intro"><span></span></label>
         </div>
-        <div class="setting">
-          <div><label for="s-xmas">Christmas theme</label><p>Red buttons, snow falling over the sky and a winter picture behind Play. In the game, snow on the Right Shift menu too.</p></div>
-          <label class="switch"><input type="checkbox" id="s-xmas"><span></span></label>
+        <div class="setting" id="row-newyear" hidden>
+          <div><label for="s-newyear">New Year theme</label><p>Black and gold, with fireworks going off all over Play. Switch it off for the usual look. It ends by itself on January 10.</p></div>
+          <label class="switch"><input type="checkbox" id="s-newyear"><span></span></label>
         </div>
         <div class="setting">
           <div><label for="s-still">Moving background</label><p>The shooting stars, and your character looking around in the Wardrobe. They always stop while a game runs or the launcher is minimised.</p></div>
@@ -300,7 +302,7 @@
           <button class="btn btn-line" id="s-open"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Open folder</button>
         </div>
         <div class="setting">
-          <div><label for="s-keep">Keep a copy of your setup</label><p>Your versions and which mods they have, your settings and your Wardrobe presets, in a folder of its own. If you reinstall, the launcher offers to bring them back. Worlds and sign-ins aren't in it. Switching this off deletes the copy.</p></div>
+          <div><label for="s-keep">Keep a copy of your setup</label><p>Your versions and which mods they have, your settings and your Wardrobe presets, in a folder of its own. If you reinstall, the launcher offers to bring them back. Worlds, sign-ins and packs that are folders aren't in it. Switching this off deletes the copy.</p></div>
           <label class="switch"><input type="checkbox" id="s-keep"><span></span></label>
         </div>
         <div class="setting">
@@ -367,7 +369,7 @@
     <header class="sheet-head"><h2 id="code-title">Join with a code</h2><button class="tool" type="button" data-close aria-label="Close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <p class="lede">A friend made a code on their version's Share tab. Type it here to get the same game version, loader and mods.</p>
     <form class="code-form" id="code-form" autocomplete="off">
-      <input id="code-input" maxlength="7" placeholder="ABC123" spellcheck="false" aria-label="Share code" autofocus>
+      <input id="code-input" maxlength="24" placeholder="ABC123" spellcheck="false" aria-label="Share code" autofocus>
       <button class="btn btn-line" type="submit" id="code-look">Look up</button>
     </form>
     <div class="code-found" id="code-found" role="status"></div>
@@ -500,13 +502,43 @@
   </div>
 </dialog>
 
-<dialog id="dlg-theme" aria-labelledby="theme-title">
-  <form method="dialog" class="sheet">
-    <h2 id="theme-title" class="sheet-title">Switch to the Christmas theme?</h2>
-    <p class="lede">Red buttons, snow falling over the sky and a winter picture behind Play. Nothing moves or changes place. You can switch back any time in Settings.</p>
+<dialog id="dlg-frame" class="frame-dialog" aria-labelledby="frame-title">
+  <div class="sheet">
+    <h2 id="frame-title" class="sheet-title">Frame this screenshot</h2>
+    <canvas id="frame-canvas" width="1280" height="720" role="img" aria-label="Your screenshot in its frame"></canvas>
+    <div class="frame-opts" role="group" aria-label="What's on the frame">
+      <button class="chip" type="button" data-frame="name" aria-pressed="true">Your name</button>
+      <button class="chip" type="button" data-frame="pet" aria-pressed="true">Your pet</button>
+      <button class="chip" type="button" data-frame="logo" aria-pressed="true">Logo</button>
+    </div>
+    <p class="form-error" id="frame-error" role="alert" hidden></p>
     <footer class="sheet-foot">
-      <button class="btn btn-line" value="no">Keep the stars</button>
-      <button class="btn btn-gold btn-xmas" value="yes" autofocus>Switch to Christmas</button>
+      <button class="btn btn-line" type="button" data-close>Cancel</button>
+      <button class="btn" type="button" id="frame-copy">Copy</button>
+      <button class="btn btn-gold" type="button" id="frame-save">Save a copy</button>
+    </footer>
+  </div>
+</dialog>
+
+<dialog id="dlg-nygift" aria-labelledby="nygift-title">
+  <form method="dialog" class="sheet">
+    <h2 id="nygift-title" class="sheet-title">Happy New Year</h2>
+    <p class="lede" id="nygift-say"></p>
+    <p class="form-error" id="nygift-error" role="alert" hidden></p>
+    <footer class="sheet-foot">
+      <button class="btn btn-line" value="no">Later</button>
+      <button class="btn btn-gold" id="nygift-get" type="button" autofocus>Claim it</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog id="dlg-newyear" aria-labelledby="newyear-title">
+  <form method="dialog" class="sheet">
+    <h2 id="newyear-title" class="sheet-title">Switch to the New Year theme?</h2>
+    <p class="lede">Black and gold, with Minecraft fireworks going off all over the home page. You can switch back in Settings, and it ends by itself on January 10.</p>
+    <footer class="sheet-foot">
+      <button class="btn btn-line" value="no">Keep the usual look</button>
+      <button class="btn btn-gold" value="yes" autofocus>Switch to New Year</button>
     </footer>
   </form>
 </dialog>

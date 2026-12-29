@@ -34,8 +34,22 @@ fn dir() -> PathBuf {
     crate::platform::home().join(".anti-horizon")
 }
 
+/// One change at a time: each one reads the file, changes it and writes it.
+static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Presets one by one, so one that can't be read doesn't take the others with it.
 fn load() -> Vec<Preset> {
-    read_json(&dir().join("presets.json")).unwrap_or_default()
+    let all: Vec<serde_json::Value> = read_json(&dir().join("presets.json")).unwrap_or_default();
+    all.into_iter().filter_map(|p| serde_json::from_value(p).ok()).collect()
+}
+
+/// Writes the list. A file that couldn't be read is kept beside it, never just written over.
+fn store(all: &[Preset]) -> Result<(), String> {
+    let path = dir().join("presets.json");
+    if path.exists() && read_json::<Vec<Preset>>(&path).is_none() {
+        std::fs::copy(&path, dir().join(format!("presets-damaged-{}.json", crate::mc::now()))).map_err(e)?;
+    }
+    write_json(&path, &all)
 }
 
 fn show(p: Preset) -> Shown {
@@ -59,6 +73,7 @@ pub fn presets_list() -> Vec<Shown> {
 /// Saves a preset: a name, a skin (a data: URL of a 64 by 64 PNG, or "" for none) and its arm model, and cosmetics.
 #[tauri::command]
 pub fn preset_save(name: String, skin: String, variant: String, look: Look) -> Result<Shown, String> {
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let mut all = load();
     if all.len() >= MAX {
         return Err(format!("You have {MAX} presets. Delete one to make room."));
@@ -80,17 +95,18 @@ pub fn preset_save(name: String, skin: String, variant: String, look: Look) -> R
     }
     let preset = Preset { id, name, variant: if variant == "slim" { "slim".into() } else { "classic".into() }, skin: file, look, created: crate::mc::now() };
     all.push(preset.clone());
-    write_json(&dir().join("presets.json"), &all)?;
+    store(&all)?;
     Ok(show(preset))
 }
 
 #[tauri::command]
 pub fn preset_delete(id: String) -> Result<(), String> {
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let mut all = load();
     let Some(i) = all.iter().position(|p| p.id == id) else { return Ok(()) };
     let gone = all.remove(i);
     if !gone.skin.is_empty() && !gone.skin.contains("..") {
         let _ = std::fs::remove_file(dir().join(&gone.skin));
     }
-    write_json(&dir().join("presets.json"), &all)
+    store(&all)
 }

@@ -43,6 +43,11 @@ fn cf_loader(loader: &str) -> Option<u32> {
     }
 }
 
+/// The CurseForge loaders whose mods run here, by number and by the name in a file's list.
+fn cf_loaders(loader: &str, mc: &str) -> Vec<(u32, &'static str)> {
+    mr_loaders(loader, mc).into_iter().filter_map(|l| Some((cf_loader(l)?, loader_label(l)))).collect()
+}
+
 /// Loaders whose mods run on this one: Quilt runs Fabric mods, NeoForge for 1.20.1 runs Forge mods.
 pub(crate) fn mr_loaders(loader: &str, mc: &str) -> Vec<&'static str> {
     match loader {
@@ -280,8 +285,11 @@ async fn cf_search(q: &str, kind: &str, mc: &str, loader: &str, offset: u32, sor
         params.push(("gameVersion", mc.into()));
     }
     if kind == "mod" {
-        if let Some(t) = cf_loader(loader) {
-            params.push(("modLoaderType", t.to_string()));
+        let all: Vec<String> = cf_loaders(loader, mc).iter().map(|l| l.0.to_string()).collect();
+        match all.len() {
+            0 => {}
+            1 => params.push(("modLoaderType", all[0].clone())),
+            _ => params.push(("modLoaderTypes", format!("[{}]", all.join(",")))),
         }
     }
     let v = cf_get(&format!("{CURSEFORGE}/mods/search"), &key, &params).await?;
@@ -469,12 +477,41 @@ pub(crate) struct Entry {
 
 pub(crate) type Ledger = HashMap<String, Entry>;
 
-pub(crate) fn ledger_path(id: &str) -> Result<PathBuf, String> {
+fn ledger_path(id: &str) -> Result<PathBuf, String> {
     Ok(instance_dir(id)?.join("content.json"))
 }
 
 pub(crate) fn load_ledger(id: &str) -> Ledger {
     ledger_path(id).ok().and_then(|p| read_json(&p)).unwrap_or_default()
+}
+
+/// Changes the list of what's installed, as it is now: two downloads into one instance each keep their own lines.
+pub(crate) fn change_ledger(id: &str, change: impl FnOnce(&mut Ledger)) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let path = ledger_path(id)?;
+    // The game writes it too when a mod is added in there. Whoever has made this file is at it; one left behind by a
+    // crash counts for five seconds.
+    let lock = path.with_file_name("content.json.lock");
+    let mut ours = false;
+    for _ in 0..120 {
+        if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_ok() {
+            ours = true;
+            break;
+        }
+        let old = std::fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if old.is_some_and(|t| t.as_secs() >= 5) {
+            let _ = std::fs::remove_file(&lock);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut ledger = load_ledger(id);
+    change(&mut ledger);
+    let done = write_json(&path, &ledger);
+    if ours {
+        let _ = std::fs::remove_file(&lock);
+    }
+    done
 }
 
 struct Pick {
@@ -573,14 +610,19 @@ async fn cf_pick(key: &str, project: &str, kind: &str, mc: &str, loader: &str, w
         if !mc.is_empty() {
             params.push(("gameVersion", mc.into()));
         }
-        if kind == "mod" {
-            if let Some(t) = cf_loader(loader) {
-                params.push(("modLoaderType", t.to_string()));
-            }
+        // Where mods of two loaders run (Fabric's on Quilt), its own are taken first.
+        let fits = if kind == "mod" { cf_loaders(loader, mc) } else { Vec::new() };
+        if let [(t, _)] = fits[..] {
+            params.push(("modLoaderType", t.to_string()));
         }
         v = cf_get(&format!("{CURSEFORGE}/mods/{project}/files"), key, &params).await?;
         let mut files: Vec<&Value> = v.get("data").and_then(Value::as_array).into_iter().flatten().collect();
         files.sort_by(|a, b| text(b, "fileDate").cmp(&text(a, "fileDate")));
+        if fits.len() > 1 {
+            let made_for = |f: &Value, label: &str| f.get("gameVersions").and_then(Value::as_array).into_iter().flatten().any(|g| g.as_str() == Some(label));
+            let own = fits.iter().find(|(_, l)| files.iter().any(|f| made_for(f, l))).map(|l| l.1);
+            files.retain(|f| own.is_some_and(|l| made_for(f, l)));
+        }
         files
             .iter()
             .find(|f| f.get("releaseType").and_then(Value::as_u64) == Some(1))
@@ -591,7 +633,8 @@ async fn cf_pick(key: &str, project: &str, kind: &str, mc: &str, loader: &str, w
     let url = text(f, "downloadUrl");
     if url.is_empty() {
         // The author turned off downloads outside CurseForge's own app and site; respect that.
-        return Err(format!("{}'s author only allows downloads from the CurseForge website.", text(f, "displayName")));
+        let name = project_meta(Some(key), project).await.map_or_else(|| text(f, "displayName"), |(name, _)| name);
+        return Err(format!("{name}'s author only allows downloads from the CurseForge website."));
     }
     let sha1 = f
         .get("hashes")
@@ -638,10 +681,30 @@ async fn project_meta(key: Option<&str>, project: &str) -> Option<(String, Strin
     }
 }
 
+/// The jar Modrinth would install of a project, to look inside before it's installed.
+pub(crate) async fn newest_jar(project: &str, mc: &str, loader: &str) -> Result<Vec<u8>, String> {
+    let pick = mr_pick(valid_project(project)?, "mod", mc, loader, None).await?;
+    let path = root().join("cache").join("looked-at").join(format!("{project}-{}", safe_file(&pick.file)?));
+    let job = Job { url: pick.url, path: path.clone(), sha1: pick.sha1, size: pick.size };
+    if !net::present(&job) {
+        net::fetch(&job).await?;
+    }
+    let bytes = std::fs::read(&path).map_err(e);
+    let _ = std::fs::remove_file(&path);
+    bytes
+}
+
+/// What an install did: the files it put in, and the mods it needs that couldn't be had.
+#[derive(Serialize)]
+pub struct Added {
+    pub files: Vec<String>,
+    pub missed: Vec<String>,
+}
+
 /// Installs a project into an instance with what it requires. `version` installs exactly that version of it (the
 /// player picked one); without it, the newest full release for the instance.
 #[tauri::command]
-pub async fn install_mod(instance: String, source: String, project: String, kind: String, title: String, icon: String, version: Option<String>) -> Result<Vec<String>, String> {
+pub async fn install_mod(instance: String, source: String, project: String, kind: String, title: String, icon: String, version: Option<String>) -> Result<Added, String> {
     let inst = load_instance(&instance)?;
     // A new mod can change worlds (new blocks, new generation): played worlds get a backup first.
     if kind == "mod" {
@@ -649,15 +712,22 @@ pub async fn install_mod(instance: String, source: String, project: String, kind
         let _ = tauri::async_runtime::spawn_blocking(move || crate::backups::auto(&id)).await;
     }
     let dir = game_dir(&instance)?.join(folder(&kind)?);
+    // New files wait here until they're whole and the old ones are out of the way.
+    let fresh = new_files(&game_dir(&instance)?);
     let key = if source == "curseforge" { Some(cf_key()?) } else { None };
     let mut ledger = load_ledger(&instance);
     let mut queue = vec![(valid_project(&project)?.to_string(), title, icon)];
     let mut seen = HashSet::new();
     let mut installed = Vec::new();
+    let mut missed = Vec::new();
     let mut first = true;
 
     while let Some((proj, title, icon)) = queue.pop() {
-        if !seen.insert(proj.clone()) || seen.len() > 40 {
+        if !seen.insert(proj.clone()) {
+            continue;
+        }
+        if seen.len() > 200 {
+            missed.push(project_meta(key.as_deref(), &proj).await.map_or(proj, |(name, _)| name));
             continue;
         }
         let is_root = std::mem::replace(&mut first, false);
@@ -668,9 +738,15 @@ pub async fn install_mod(instance: String, source: String, project: String, kind
             }
             continue;
         }
-        // A required mod that is already here stays as it is.
-        if !is_root && ledger.values().any(|x| x.source == source && x.project == proj) {
-            continue;
+        // A required mod that is already here stays as it is, but it has to be on.
+        if !is_root {
+            let here: Vec<String> = ledger.iter().filter(|(f, x)| x.source == source && x.project == proj && file_state(&dir, f).is_some()).map(|(f, _)| f.clone()).collect();
+            if !here.is_empty() {
+                if here.iter().all(|f| file_state(&dir, f) == Some(false)) {
+                    let _ = std::fs::rename(dir.join(format!("{}.disabled", here[0])), dir.join(&here[0]));
+                }
+                continue;
+            }
         }
         let want = if is_root { version.as_deref() } else { None };
         let pick = match &key {
@@ -680,22 +756,69 @@ pub async fn install_mod(instance: String, source: String, project: String, kind
         let pick = match pick {
             Ok(p) => p,
             Err(err) if is_root => return Err(err),
-            Err(_) => continue,
+            Err(_) => {
+                missed.push(project_meta(key.as_deref(), &proj).await.map_or(proj, |(name, _)| name));
+                continue;
+            }
         };
         let file = safe_file(&pick.file)?;
-        let job = Job { url: pick.url.clone(), path: dir.join(&file), sha1: pick.sha1.clone(), size: pick.size };
-        if !net::present(&job) {
-            net::fetch(&job).await?;
+        // Every file of this project here now, and whether it was only there switched off (then the new one stays off).
+        let mut old: Vec<String> = ledger.iter().filter(|(f, x)| x.source == source && x.project == proj && **f != file).map(|(f, _)| f.clone()).collect();
+        let mut states: Vec<bool> = old.iter().chain([&file]).filter_map(|f| file_state(&dir, f)).collect();
+        let wanted = |path: PathBuf| Job { url: pick.url.clone(), path, sha1: pick.sha1.clone(), size: pick.size };
+        let have = net::present(&wanted(dir.join(&file))) || net::present(&wanted(dir.join(format!("{file}.disabled"))));
+        let new = fresh.join(&file);
+        if !have {
+            if let Err(err) = net::fetch(&wanted(new.clone())).await {
+                if is_root {
+                    clear_new(&fresh);
+                    return Err(err);
+                }
+                // The mod you asked for is in; what it still needs is looked for again before playing.
+                missed.push(project_meta(key.as_deref(), &proj).await.map_or(proj, |(name, _)| name));
+                continue;
+            }
+            // The same mod put in by hand isn't in the list, but the jar itself says what it is.
+            if kind == "mod" {
+                if let Some(id) = crate::installed::mod_id(&new) {
+                    let twins: Vec<(String, bool)> = by_id(&dir, &id).into_iter().filter(|(f, _)| *f != file && !old.contains(f)).collect();
+                    if !is_root && !twins.is_empty() {
+                        if twins.iter().all(|t| !t.1) {
+                            let _ = std::fs::rename(dir.join(format!("{}.disabled", twins[0].0)), dir.join(&twins[0].0));
+                        }
+                        continue;
+                    }
+                    states.extend(twins.iter().map(|t| t.1));
+                    old.extend(twins.into_iter().map(|t| t.0));
+                }
+            }
         }
-        // An update replaces the older file of the same project.
-        let old: Vec<String> = ledger.iter().filter(|(f, x)| x.source == source && x.project == proj && **f != file).map(|(f, _)| f.clone()).collect();
-        for f in old {
-            let _ = std::fs::remove_file(dir.join(&f));
-            let _ = std::fs::remove_file(dir.join(format!("{f}.disabled")));
-            ledger.remove(&f);
+        // The older files go first: if the game has one open, nothing has changed yet.
+        for f in &old {
+            for name in [f.clone(), format!("{f}.disabled")] {
+                let path = dir.join(&name);
+                if path.exists() && std::fs::remove_file(&path).is_err() {
+                    clear_new(&fresh);
+                    return Err(format!("{f} is in use. Close Minecraft and try again."));
+                }
+            }
+            ledger.remove(f);
+            change_ledger(&instance, |l| {
+                l.remove(f);
+            })?;
+        }
+        if !have {
+            let off = !states.is_empty() && states.iter().all(|on| !on);
+            std::fs::create_dir_all(&dir).map_err(e)?;
+            let _ = std::fs::remove_file(dir.join(if off { file.clone() } else { format!("{file}.disabled") }));
+            std::fs::rename(&new, dir.join(if off { format!("{file}.disabled") } else { file.clone() })).map_err(|_| format!("{file} is in use. Close Minecraft and try again."))?;
         }
         let (title, icon) = if title.is_empty() { project_meta(key.as_deref(), &proj).await.unwrap_or((file.clone(), String::new())) } else { (title, icon) };
-        ledger.insert(file.clone(), Entry { source: source.clone(), project: proj.clone(), title, icon, version: pick.version.clone() });
+        let entry = Entry { source: source.clone(), project: proj.clone(), title, icon, version: pick.version.clone() };
+        ledger.insert(file.clone(), entry.clone());
+        change_ledger(&instance, |l| {
+            l.insert(file.clone(), entry);
+        })?;
         installed.push(file);
         if kind == "mod" {
             for dep in pick.deps {
@@ -705,8 +828,47 @@ pub async fn install_mod(instance: String, source: String, project: String, kind
             }
         }
     }
-    write_json(&ledger_path(&instance)?, &ledger)?;
-    Ok(installed)
+    clear_new(&fresh);
+    Ok(Added { files: installed, missed })
+}
+
+/// Where new files wait inside the game folder (so moving them into place can't fail halfway). Each download has a folder
+/// of its own in there: one that's done clears only its own.
+const NEW_FILES: &str = ".anti-horizon-new";
+
+/// Takes such a folder away again, and the one it's in once nothing else is waiting there.
+pub(crate) fn clear_new(fresh: &Path) {
+    let _ = std::fs::remove_dir_all(fresh);
+    if let Some(all) = fresh.parent() {
+        let _ = std::fs::remove_dir(all);
+    }
+}
+
+pub(crate) fn new_files(game: &Path) -> PathBuf {
+    game.join(NEW_FILES).join(crate::mc::now_nanos().to_string())
+}
+
+/// Whether a file is here and switched on, here and switched off, or not here.
+fn file_state(dir: &Path, file: &str) -> Option<bool> {
+    if dir.join(file).is_file() {
+        Some(true)
+    } else {
+        dir.join(format!("{file}.disabled")).is_file().then_some(false)
+    }
+}
+
+/// The jars in a mods folder that say they are this mod: (name without .disabled, switched on).
+pub(crate) fn by_id(dir: &Path, id: &str) -> Vec<(String, bool)> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let base = name.strip_suffix(".disabled").unwrap_or(&name).to_string();
+            (base.to_ascii_lowercase().ends_with(".jar") && crate::installed::mod_id(&f.path()).as_deref() == Some(id)).then(|| (base.clone(), base == name))
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -733,6 +895,12 @@ pub fn list_mods(instance: String) -> Result<Vec<Installed>, String> {
             let name = entry.file_name().to_string_lossy().into_owned();
             let key = name.trim_end_matches(".disabled").to_string();
             if kind == "mod" && !key.to_ascii_lowercase().ends_with(".jar") {
+                continue;
+            }
+            // Packs are zips, or folders with a pack in them; notes and system files aren't packs.
+            let path = entry.path();
+            let is_pack = if path.is_dir() { path.join(if kind == "shader" { "shaders" } else { "pack.mcmeta" }).exists() } else { key.to_ascii_lowercase().ends_with(".zip") };
+            if kind != "mod" && !is_pack {
                 continue;
             }
             let info = ledger.get(&key).cloned().unwrap_or_default();
@@ -769,19 +937,22 @@ pub fn toggle_mod(instance: String, kind: String, file: String) -> Result<(), St
         Some(f) => from.with_file_name(f),
         None => from.with_file_name(format!("{file}.disabled")),
     };
+    if to.exists() {
+        return Err("It's here twice, once on and once off. Remove one of the two first.".into());
+    }
     std::fs::rename(&from, &to).map_err(|_| "Couldn't switch it. Close Minecraft first if it's running.".to_string())
 }
 
 #[tauri::command(async)]
 pub fn remove_mod(instance: String, kind: String, file: String) -> Result<(), String> {
     let path = content_path(&instance, &kind, &file)?;
-    (if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) })
-        .map_err(|_| "Couldn't remove it. Close Minecraft first if it's running.".to_string())?;
-    let mut ledger = load_ledger(&instance);
-    if ledger.remove(file.trim_end_matches(".disabled")).is_some() {
-        write_json(&ledger_path(&instance)?, &ledger)?;
+    crate::mc::to_recycle_bin(&path).map_err(|_| "Couldn't remove it. Close Minecraft first if it's running.".to_string())?;
+    if kind == "mod" {
+        crate::presets::leave_out(&instance, &file);
     }
-    Ok(())
+    change_ledger(&instance, |l| {
+        l.remove(file.trim_end_matches(".disabled"));
+    })
 }
 
 // ---------------------------------------------------------------- picking a version
@@ -820,15 +991,33 @@ pub(crate) fn loader_label(loader: &str) -> &'static str {
     }
 }
 
-/// "1.21.9 to 1.21.11" for a list of Minecraft versions, or the one version.
+/// "1.20.1, 1.21.9 to 1.21.11" for a list of Minecraft versions: only versions that follow each other are joined, so one
+/// in between that isn't supported isn't promised. A long history shows its newest three stretches.
 fn games_line(list: &[String]) -> String {
-    let releases: Vec<&String> = list.iter().filter(|g| g.chars().next().is_some_and(|c| c.is_ascii_digit()) && !g.contains('w')).collect();
-    let pool: Vec<&String> = if releases.is_empty() { list.iter().collect() } else { releases };
-    match (pool.first(), pool.last()) {
-        (Some(a), Some(b)) if a != b => format!("{a} to {b}"),
-        (Some(a), _) => a.to_string(),
-        _ => String::new(),
+    let number = |g: &str| -> Option<[u32; 3]> {
+        let p: Vec<u32> = g.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        (p.len() == 2 || p.len() == 3).then(|| [p[0], p[1], p.get(2).copied().unwrap_or(0)])
+    };
+    let mut known: Vec<([u32; 3], &String)> = list.iter().filter_map(|g| Some((number(g)?, g))).collect();
+    if known.is_empty() {
+        return match list {
+            [] => String::new(),
+            [one] => one.clone(),
+            [first, ..] => format!("{first} and {} more", list.len() - 1),
+        };
     }
+    known.sort();
+    known.dedup_by_key(|k| k.0);
+    let mut runs: Vec<(&String, &String, [u32; 3])> = Vec::new();
+    for (n, g) in known {
+        match runs.last_mut() {
+            Some((_, to, at)) if at[..2] == n[..2] && at[2] + 1 == n[2] => (*to, *at) = (g, n),
+            _ => runs.push((g, g, n)),
+        }
+    }
+    let older = if runs.len() > 3 { "older ones, " } else { "" };
+    let shown: Vec<String> = runs[runs.len().saturating_sub(3)..].iter().map(|(a, b, _)| if a == b { a.to_string() } else { format!("{a} to {b}") }).collect();
+    format!("{older}{}", shown.join(", "))
 }
 
 /// Every version of a project with the one to install marked: the newest full release that fits this instance; after a
@@ -841,11 +1030,18 @@ pub async fn mod_versions(instance: String, source: String, project: String, kin
     let mut rows: Vec<VersionRow> = Vec::new();
     if source == "curseforge" {
         let key = cf_key()?;
-        let v = cf_get(&format!("{CURSEFORGE}/mods/{project}/files"), &key, &[("pageSize", "50".into())]).await?;
-        let want_loader = loader_label(&loader);
+        // The newest 50 of all, and the newest 50 for this Minecraft version (which may be further back).
+        let path = format!("{CURSEFORGE}/mods/{project}/files");
+        let mut v = cf_get(&path, &key, &[("pageSize", "50".into()), ("gameVersion", mc.clone())]).await?;
+        let all = cf_get(&path, &key, &[("pageSize", "50".into())]).await?;
+        if let (Some(a), Some(b)) = (v.get_mut("data").and_then(Value::as_array_mut), all.get("data").and_then(Value::as_array)) {
+            let more: Vec<Value> = b.iter().filter(|f| !a.iter().any(|x| x.get("id") == f.get("id"))).cloned().collect();
+            a.extend(more);
+        }
+        let fit_loaders = cf_loaders(&loader, &mc);
         for f in v.get("data").and_then(Value::as_array).into_iter().flatten() {
             let games: Vec<String> = f.get("gameVersions").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect();
-            let loader_ok = kind != "mod" || games.iter().any(|g| g == want_loader || (loader == "quilt" && g == "Fabric"));
+            let loader_ok = kind != "mod" || games.iter().any(|g| fit_loaders.iter().any(|l| g == l.1));
             let mc_list: Vec<String> = games.iter().filter(|g| g.chars().next().is_some_and(|c| c.is_ascii_digit())).cloned().collect();
             let name = text(f, "displayName");
             rows.push(VersionRow {
@@ -929,14 +1125,62 @@ pub(crate) fn pack_url_ok(url: &str) -> bool {
 fn loader_build(loader: &str, mc: &str, v: &str) -> String {
     match loader {
         "forge" if !v.starts_with(&format!("{mc}-")) => format!("{mc}-{v}"),
+        // (Builds for 1.7.10 and some others end in the version too: real_build looks that up.)
         "neoforge" if mc == "1.20.1" && !v.starts_with("1.20.1-") => format!("1.20.1-{v}"),
         _ => v.to_string(),
+    }
+}
+
+/// The other way round, for a pack that's shared: other launchers want "47.2.0", without the Minecraft version.
+pub(crate) fn pack_build(mc: &str, v: &str) -> String {
+    let v = v.strip_prefix(&format!("{mc}-")).unwrap_or(v);
+    v.strip_suffix(&format!("-{mc}")).unwrap_or(v).to_string()
+}
+
+/// Old Forge builds have the Minecraft version at the end as well ("1.7.10-10.13.4.1614-1.7.10"): the full name from
+/// Forge's own list.
+async fn real_build(plan: &mut Plan) {
+    if plan.loader != "forge" {
+        return;
+    }
+    if let Ok(all) = crate::mc::get_loader_versions("forge".into(), plan.mc.clone()).await {
+        if !all.contains(&plan.loader_version) {
+            if let Some(full) = all.into_iter().find(|b| b.starts_with(&format!("{}-", plan.loader_version))) {
+                plan.loader_version = full;
+            }
+        }
+    }
+}
+
+/// How many modpacks are being fetched right now: their files in the cache are in use.
+static PACKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn packs_busy() -> bool {
+    PACKS.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+struct PackBusy;
+
+impl PackBusy {
+    fn new() -> Self {
+        PACKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        PackBusy
+    }
+}
+
+impl Drop for PackBusy {
+    fn drop(&mut self) {
+        PACKS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 struct PackFile {
     path: String,
     url: String,
+    /// Other addresses of the same file, for when the first doesn't answer.
+    spare: Vec<String>,
+    /// The project it belongs to, when the pack says so.
+    project: String,
     sha1: Option<String>,
     size: Option<u64>,
 }
@@ -964,13 +1208,16 @@ fn mr_plan(index: &Value) -> Result<Plan, String> {
         if f.pointer("/env/client").and_then(Value::as_str) == Some("unsupported") {
             continue;
         }
-        let url = f.pointer("/downloads/0").and_then(Value::as_str).unwrap_or_default().to_string();
-        if !pack_url_ok(&url) {
-            return Err(format!("This pack wants a file from {}, which packs aren't allowed to use.", net::host(&url)));
-        }
+        let all: Vec<String> = f.get("downloads").and_then(Value::as_array).into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect();
+        let mut good = all.iter().filter(|u| pack_url_ok(u)).cloned();
+        let Some(url) = good.next() else {
+            return Err(format!("This pack wants a file from {}, which packs aren't allowed to use.", all.first().map_or("nowhere", |u| net::host(u))));
+        };
         files.push(PackFile {
             path: text(f, "path"),
+            project: url.strip_prefix("https://cdn.modrinth.com/data/").and_then(|u| u.split('/').next()).unwrap_or_default().to_string(),
             url,
+            spare: good.collect(),
             sha1: f.pointer("/hashes/sha1").and_then(Value::as_str).map(String::from),
             size: f.get("fileSize").and_then(Value::as_u64),
         });
@@ -1042,7 +1289,17 @@ async fn cf_plan(key: &str, manifest: &Value) -> Result<Plan, String> {
         let dir = match f.get("modId").and_then(Value::as_u64).and_then(|id| class.get(&id).copied()) {
             Some(12) => "resourcepacks",
             Some(6552) => "shaderpacks",
-            _ => "mods",
+            Some(6945) => "datapacks",
+            Some(6) | None => "mods",
+            // Worlds, server plugins and the like have no folder a pack file can simply go into.
+            Some(_) => {
+                skipped.push(name);
+                continue;
+            }
+        };
+        let Ok(file) = safe_file(&name).map(|n| n.to_string()) else {
+            skipped.push(name);
+            continue;
         };
         let sha1 = f
             .get("hashes")
@@ -1052,7 +1309,16 @@ async fn cf_plan(key: &str, manifest: &Value) -> Result<Plan, String> {
             .find(|h| h.get("algo").and_then(Value::as_u64) == Some(1))
             .and_then(|h| h.get("value").and_then(Value::as_str))
             .map(String::from);
-        out.push(PackFile { path: format!("{dir}/{}", safe_file(&name)?), url, sha1, size: f.get("fileLength").and_then(Value::as_u64) });
+        out.push(PackFile { path: format!("{dir}/{file}"), url, spare: Vec::new(), project: f.get("modId").map(|m| m.to_string()).unwrap_or_default(), sha1, size: f.get("fileLength").and_then(Value::as_u64) });
+    }
+    // Files the pack names that CurseForge doesn't have any more.
+    let got: HashSet<u64> = files.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.get("id").and_then(Value::as_u64)).collect();
+    for f in &wanted {
+        let (Some(file), project) = (f.get("fileID").and_then(Value::as_u64), f.get("projectID").and_then(Value::as_u64)) else { continue };
+        if !got.contains(&file) {
+            let name = mods.get("data").and_then(Value::as_array).into_iter().flatten().find(|m| m.get("id").and_then(Value::as_u64) == project).map(|m| text(m, "name"));
+            skipped.push(format!("{} (deleted from CurseForge)", name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("File {file}"))));
+        }
     }
     let overrides = manifest.get("overrides").and_then(Value::as_str).unwrap_or("overrides").to_string();
     Ok(Plan {
@@ -1075,6 +1341,71 @@ fn unpack_overrides(pack: &Path, game: &Path, folders: &[String], keep_settings:
     unpack_up_to(pack, game, folders, keep_settings, UNPACK_MAX)
 }
 
+/// Where a modpack update keeps the mod settings from before it.
+const OLD_SETTINGS: &str = "config-before-update";
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for d in std::fs::read_dir(from)? {
+        let d = d?;
+        if d.file_type()?.is_dir() {
+            copy_dir(&d.path(), &to.join(d.file_name()))?;
+        } else {
+            std::fs::copy(d.path(), to.join(d.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The instances a modpack update is changing right now: they can't be played until it's done.
+static UPDATING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn is_updating(id: &str) -> bool {
+    UPDATING.lock().unwrap().iter().any(|x| x == id)
+}
+
+struct Updating(String);
+
+impl Drop for Updating {
+    fn drop(&mut self) {
+        UPDATING.lock().unwrap().retain(|x| x != &self.0);
+    }
+}
+
+/// Written into an instance while it's being filled; gone once everything is in.
+const UNFINISHED: &str = ".unfinished";
+
+pub(crate) fn unfinished(instance: &str, on: bool) {
+    mark(instance, on, b"")
+}
+
+/// The same for a copy of a version that's somewhere else: its worlds are only copies too.
+pub(crate) fn unfinished_copy(instance: &str, on: bool) {
+    mark(instance, on, b"copy")
+}
+
+fn mark(instance: &str, on: bool, what: &[u8]) {
+    let Ok(dir) = instance_dir(instance) else { return };
+    if on {
+        let _ = std::fs::write(dir.join(UNFINISHED), what);
+    } else {
+        let _ = std::fs::remove_file(dir.join(UNFINISHED));
+    }
+}
+
+/// At the start: versions the launcher was closed in the middle of making are taken away again. One that already has
+/// worlds is left alone.
+pub(crate) fn clear_unfinished() {
+    for d in std::fs::read_dir(root().join("instances")).into_iter().flatten().flatten() {
+        let dir = d.path();
+        let id = d.file_name().to_string_lossy().into_owned();
+        let copy = std::fs::read(dir.join(UNFINISHED)).is_ok_and(|b| b == b"copy");
+        if copy || dir.join(UNFINISHED).is_file() && !game_dir(&id).is_ok_and(|g| g.join("saves").exists()) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 fn unpack_up_to(pack: &Path, game: &Path, folders: &[String], keep_settings: bool, most: u64) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(pack).map_err(e)?).map_err(e)?;
     let too_big = || "This modpack unpacks to far more than a modpack should, so it wasn't installed.".to_string();
@@ -1082,6 +1413,13 @@ fn unpack_up_to(pack: &Path, game: &Path, folders: &[String], keep_settings: boo
         return Err(too_big());
     }
     let mut left = most;
+    let worlds: Vec<PathBuf> = std::fs::read_dir(game.join("saves")).into_iter().flatten().flatten().map(|d| Path::new("saves").join(d.file_name())).collect();
+    // Mod settings the update is about to replace are kept in a folder of their own.
+    if keep_settings && game.join("config").is_dir() {
+        let kept = game.join(OLD_SETTINGS);
+        let _ = std::fs::remove_dir_all(&kept);
+        copy_dir(&game.join("config"), &kept).map_err(|err| format!("Couldn't keep a copy of your mod settings: {err}"))?;
+    }
     for folder in folders {
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(e)?;
@@ -1092,6 +1430,10 @@ fn unpack_up_to(pack: &Path, game: &Path, folders: &[String], keep_settings: boo
                 continue;
             }
             let out = game.join(rel);
+            // Your progress in a world the pack ships stays yours.
+            if keep_settings && worlds.iter().any(|w| rel.starts_with(w)) {
+                continue;
+            }
             // An update leaves your own video settings and server list alone.
             if keep_settings && out.exists() && matches!(rel.to_str(), Some("options.txt" | "servers.dat")) {
                 continue;
@@ -1117,15 +1459,36 @@ fn unpack_up_to(pack: &Path, game: &Path, folders: &[String], keep_settings: boo
     Ok(())
 }
 
-async fn fill_pack(app: &AppHandle, inst: &Instance, pack: &Path, plan: &Plan, keep_settings: bool) -> Result<(), String> {
+/// Downloads a pack's files; one whose address doesn't work is tried at the pack's other addresses for it.
+async fn get_files(jobs: Vec<Job>, spare: &HashMap<PathBuf, Vec<String>>, progress: impl Fn(usize, usize) + Send + Sync) -> Result<(), String> {
+    let Err(err) = net::download_all(jobs.clone(), progress).await else { return Ok(()) };
+    for job in jobs.iter().filter(|j| !net::present(j)) {
+        let mut got = false;
+        for url in spare.get(&job.path).into_iter().flatten() {
+            got = net::fetch(&Job { url: url.clone(), ..job.clone() }).await.is_ok();
+            if got {
+                break;
+            }
+        }
+        if !got {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+async fn fill_pack(app: &AppHandle, inst: &Instance, pack: &Path, plan: &Plan) -> Result<(), String> {
     let game = game_dir(&inst.id)?;
     let mut jobs = Vec::new();
+    let mut spare = HashMap::new();
     for f in &plan.files {
-        jobs.push(Job { url: f.url.clone(), path: game.join(safe_rel(&f.path)?), sha1: f.sha1.clone(), size: f.size });
+        let path = game.join(safe_rel(&f.path)?);
+        spare.insert(path.clone(), f.spare.clone());
+        jobs.push(Job { url: f.url.clone(), path, sha1: f.sha1.clone(), size: f.size });
     }
     let (app2, id2) = (app.clone(), inst.id.clone());
-    net::download_all(jobs, move |done, total| progress(&app2, &id2, "Downloading the modpack", done, total)).await?;
-    unpack_overrides(pack, &game, &plan.overrides, keep_settings)
+    get_files(jobs, &spare, move |done, total| progress(&app2, &id2, "Downloading the modpack", done, total)).await?;
+    unpack_overrides(pack, &game, &plan.overrides, false)
 }
 
 #[derive(Serialize)]
@@ -1136,17 +1499,27 @@ pub struct PackResult {
 
 /// A .mrpack already on this PC (one a friend shared from their instance screen) becomes its own instance.
 pub(crate) async fn install_local_pack(app: &AppHandle, pack: &Path, title: String) -> Result<PackResult, String> {
-    let index = zip_entry(pack, "modrinth.index.json").map_err(|_| "That isn't a modpack file (.mrpack).".to_string())?;
-    let plan = mr_plan(&serde_json::from_slice::<Value>(&index).map_err(e)?)?;
+    let _busy = PackBusy::new();
+    let mut plan = if let Ok(index) = zip_entry(pack, "modrinth.index.json") {
+        mr_plan(&serde_json::from_slice::<Value>(&index).map_err(e)?)?
+    } else {
+        // A zip from CurseForge has a list of its own.
+        let index = zip_entry(pack, "manifest.json").map_err(|_| "That isn't a modpack file (.mrpack, or a .zip from CurseForge).".to_string())?;
+        cf_plan(&cf_key()?, &serde_json::from_slice::<Value>(&index).map_err(e)?).await?
+    };
+    real_build(&mut plan).await;
     if plan.mc.is_empty() {
         return Err("This modpack doesn't say which Minecraft version it's for.".into());
     }
     let name = if title.trim().is_empty() { plan.name.clone() } else { title };
     let inst = create_instance(name, plan.mc.clone(), plan.loader.clone(), plan.loader_version.clone())?;
-    if let Err(err) = fill_pack(app, &inst, pack, &plan, false).await {
+    unfinished(&inst.id, true);
+    if let Err(err) = fill_pack(app, &inst, pack, &plan).await {
         let _ = std::fs::remove_dir_all(instance_dir(&inst.id)?);
+        progress(app, &inst.id, "Stopped", 0, 0);
         return Err(err);
     }
+    unfinished(&inst.id, false);
     // A pack Modrinth knows (by the file's hash) can be updated later from the Content tab.
     if let Ok(bytes) = std::fs::read(pack) {
         let sha: String = {
@@ -1156,7 +1529,7 @@ pub(crate) async fn install_local_pack(app: &AppHandle, pack: &Path, title: Stri
         if let Ok(v) = mr_get(&format!("{MODRINTH}/version_file/{sha}"), &[("algorithm", "sha1".into())]).await {
             let project = text(&v, "project_id");
             if !project.is_empty() {
-                record_pack(&inst.id, &project, &text(&v, "id"), &text(&v, "version_number"), &plan);
+                record_pack(&inst.id, "", &project, &text(&v, "id"), &text(&v, "version_number"), &plan, pack);
             }
         }
     }
@@ -1164,10 +1537,20 @@ pub(crate) async fn install_local_pack(app: &AppHandle, pack: &Path, title: Stri
     Ok(PackResult { instance: inst, skipped: plan.skipped })
 }
 
+async fn read_plan(key: Option<&str>, pack: &Path) -> Result<Plan, String> {
+    let mut plan = match key {
+        Some(k) => cf_plan(k, &serde_json::from_slice::<Value>(&zip_entry(pack, "manifest.json")?).map_err(e)?).await?,
+        None => mr_plan(&serde_json::from_slice::<Value>(&zip_entry(pack, "modrinth.index.json")?).map_err(e)?)?,
+    };
+    real_build(&mut plan).await;
+    Ok(plan)
+}
+
 /// A modpack becomes its own instance: the pack's game and loader, its files, then its override folders.
 /// Minecraft itself still downloads on the first Play, like any instance.
 #[tauri::command]
 pub async fn install_modpack(app: AppHandle, source: String, project: String, title: String) -> Result<PackResult, String> {
+    let _busy = PackBusy::new();
     let project = valid_project(&project)?.to_string();
     let key = if source == "curseforge" { Some(cf_key()?) } else { None };
     let pick = match &key {
@@ -1182,22 +1565,22 @@ pub async fn install_modpack(app: AppHandle, source: String, project: String, ti
     if !net::present(&job) {
         net::fetch(&job).await?;
     }
-    let plan = match &key {
-        Some(k) => cf_plan(k, &serde_json::from_slice::<Value>(&zip_entry(&pack, "manifest.json")?).map_err(e)?).await?,
-        None => mr_plan(&serde_json::from_slice::<Value>(&zip_entry(&pack, "modrinth.index.json")?).map_err(e)?)?,
-    };
+    let plan = read_plan(key.as_deref(), &pack).await?;
     if plan.mc.is_empty() {
         return Err("This modpack doesn't say which Minecraft version it's for.".into());
     }
     let name = if title.trim().is_empty() { plan.name.clone() } else { title };
     let inst = create_instance(name, plan.mc.clone(), plan.loader.clone(), plan.loader_version.clone())?;
-    if let Err(err) = fill_pack(&app, &inst, &pack, &plan, false).await {
+    unfinished(&inst.id, true);
+    if let Err(err) = fill_pack(&app, &inst, &pack, &plan).await {
         // A half-made instance is no use, and it holds nothing of the player's yet.
         let _ = std::fs::remove_dir_all(instance_dir(&inst.id)?);
+        progress(&app, &inst.id, "Stopped", 0, 0);
         return Err(err);
     }
-    if key.is_none() && !pick.id.is_empty() {
-        record_pack(&inst.id, &project, &pick.id, &pick.version, &plan);
+    unfinished(&inst.id, false);
+    if !pick.id.is_empty() {
+        record_pack(&inst.id, if key.is_some() { "curseforge" } else { "" }, &project, &pick.id, &pick.version, &plan, &pack);
     }
     progress(&app, &inst.id, "Ready", 0, 0);
     Ok(PackResult { instance: inst, skipped: plan.skipped })
@@ -1210,27 +1593,47 @@ pub async fn install_modpack(app: AppHandle, source: String, project: String, ti
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct PackOrigin {
+    /// "curseforge", or empty for Modrinth.
+    source: String,
     project: String,
     version_id: String,
     version: String,
     name: String,
     files: Vec<String>,
+    /// Which project each of those files belongs to, so one you removed isn't brought back under a new name.
+    projects: std::collections::BTreeMap<String, String>,
 }
 
 fn origin_path(instance: &str) -> Result<PathBuf, String> {
     Ok(instance_dir(instance)?.join("pack.json"))
 }
 
-fn record_pack(instance: &str, project: &str, version_id: &str, version: &str, plan: &Plan) {
+fn record_pack(instance: &str, source: &str, project: &str, version_id: &str, version: &str, plan: &Plan, pack: &Path) {
     if let Ok(path) = origin_path(instance) {
         let _ = write_json(&path, &PackOrigin {
+            source: source.into(),
+            projects: plan.files.iter().filter(|f| !f.project.is_empty()).map(|f| (f.path.clone(), f.project.clone())).collect(),
             project: project.into(),
             version_id: version_id.into(),
             version: version.into(),
             name: plan.name.clone(),
-            files: plan.files.iter().map(|f| f.path.clone()).collect(),
+            files: plan.files.iter().map(|f| f.path.clone()).chain(override_mods(pack, &plan.overrides)).collect(),
         });
     }
+}
+
+/// The mods a pack brings inside itself (in its override folders) rather than as downloads: "mods/x.jar".
+fn override_mods(pack: &Path, folders: &[String]) -> Vec<String> {
+    let Some(zip) = std::fs::File::open(pack).ok().and_then(|f| zip::ZipArchive::new(f).ok()) else { return Vec::new() };
+    let mut out: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| folders.iter().find_map(|f| n.strip_prefix(f.as_str())?.strip_prefix('/')))
+        .filter(|n| n.starts_with("mods/") && n.to_ascii_lowercase().ends_with(".jar") && safe_rel(n).is_ok())
+        .map(String::from)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The newest version of a pack worth offering: the newest release, else the newest of any kind.
@@ -1256,6 +1659,10 @@ pub async fn pack_status(instance: String) -> Result<PackStatus, String> {
     let Some(o) = read_json::<PackOrigin>(&origin_path(&instance)?) else {
         return Ok(PackStatus { linked: false, name: String::new(), current: String::new(), latest: String::new(), newer: false });
     };
+    if o.source == "curseforge" {
+        let pick = cf_pick(&cf_key()?, &o.project, "modpack", "", "", None).await?;
+        return Ok(PackStatus { linked: true, name: o.name, newer: pick.id != o.version_id, current: o.version, latest: pick.version });
+    }
     let (newest, list) = newest_pack(&o.project).await?;
     let latest_id = text(&newest, "id");
     // Modrinth lists newest first: newer means it comes before the installed one (or the installed one is gone).
@@ -1272,49 +1679,150 @@ pub async fn pack_status(instance: String) -> Result<PackStatus, String> {
 /// options and server list are kept. Mods you added yourself aren't touched.
 #[tauri::command]
 pub async fn pack_update(app: AppHandle, instance: String) -> Result<PackResult, String> {
-    if crate::mc::is_running(&instance) {
-        return Err("Close Minecraft before updating the modpack.".into());
+    let _updating = {
+        let mut all = UPDATING.lock().unwrap();
+        if all.contains(&instance) {
+            return Err("This modpack is being updated already.".into());
+        }
+        if crate::mc::is_running(&instance) || crate::mc::is_busy(&instance) {
+            return Err("Close Minecraft before updating the modpack.".into());
+        }
+        all.push(instance.clone());
+        Updating(instance.clone())
+    };
+    let done = pack_update_now(&app, instance.clone()).await;
+    if done.is_err() {
+        progress(&app, &instance, "Stopped", 0, 0);
     }
+    done
+}
+
+async fn pack_update_now(app: &AppHandle, instance: String) -> Result<PackResult, String> {
     let o: PackOrigin = read_json(&origin_path(&instance)?).ok_or("This version isn't linked to a modpack.")?;
-    let (newest, _) = newest_pack(&o.project).await?;
-    let files = newest.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
-    let f = files.iter().find(|f| f.get("primary").and_then(Value::as_bool) == Some(true)).or(files.first()).ok_or("That version has no file.")?;
-    let pack = root().join("cache").join("modpacks").join(safe_file(&text(f, "filename"))?);
-    let job = Job { url: text(f, "url"), path: pack.clone(), sha1: f.pointer("/hashes/sha1").and_then(Value::as_str).map(String::from), size: f.get("size").and_then(Value::as_u64) };
-    if !pack_url_ok(&job.url) {
+    let _busy = PackBusy::new();
+    let key = if o.source == "curseforge" { Some(cf_key()?) } else { None };
+    let (file, url, sha1, size, new_id, new_version) = if let Some(k) = &key {
+        let p = cf_pick(k, &o.project, "modpack", "", "", None).await?;
+        (p.file, p.url, p.sha1, p.size, p.id, p.version)
+    } else {
+        let (newest, _) = newest_pack(&o.project).await?;
+        let files = newest.get("files").and_then(Value::as_array).cloned().unwrap_or_default();
+        let f = files.iter().find(|f| f.get("primary").and_then(Value::as_bool) == Some(true)).or(files.first()).ok_or("That version has no file.")?;
+        let sha1 = f.pointer("/hashes/sha1").and_then(Value::as_str).map(String::from);
+        (text(f, "filename"), text(f, "url"), sha1, f.get("size").and_then(Value::as_u64), text(&newest, "id"), text(&newest, "version_number"))
+    };
+    let pack = root().join("cache").join("modpacks").join(safe_file(&file)?);
+    let job = Job { url, path: pack.clone(), sha1, size };
+    if key.is_none() && !pack_url_ok(&job.url) {
         return Err("This modpack downloads from a site packs may not use.".into());
     }
-    progress(&app, &instance, "Downloading the update", 0, 0);
+    progress(app, &instance, "Downloading the update", 0, 0);
     if !net::present(&job) {
         net::fetch(&job).await?;
     }
-    let plan = mr_plan(&serde_json::from_slice::<Value>(&zip_entry(&pack, "modrinth.index.json")?).map_err(e)?)?;
+    let plan = read_plan(key.as_deref(), &pack).await?;
     if plan.mc.is_empty() {
         return Err("This modpack version doesn't say which Minecraft version it's for.".into());
     }
-    progress(&app, &instance, "Backing up worlds", 0, 0);
+    progress(app, &instance, "Backing up worlds", 0, 0);
     let id = instance.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || crate::backups::auto(&id)).await;
 
+    // Everything new is downloaded beside the game first. Until all of it is here, nothing in the instance changes.
     let game = game_dir(&instance)?;
-    let new_paths: HashSet<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
-    for old in &o.files {
-        if new_paths.contains(old.as_str()) {
+    let fresh = new_files(&game);
+    let mut jobs = Vec::new();
+    let mut coming = Vec::new();
+    let mut spare = HashMap::new();
+    // Pack mods you removed stay out. One you updated yourself stays as you have it, unless the pack moves to another
+    // Minecraft version: then your copy would no longer fit, and the pack's comes in its place.
+    let same_game = { let now = load_instance(&instance)?; now.version == plan.mc && now.loader == plan.loader };
+    let site = if key.is_some() { "curseforge" } else { "modrinth" };
+    let ledger = load_ledger(&instance);
+    let here = |rel: &str| game.join(rel).exists() || game.join(format!("{rel}.disabled")).exists();
+    let lost: HashSet<&str> = o.files.iter().map(String::as_str).filter(|p| safe_rel(p).is_ok_and(|r| !here(r))).collect();
+    let lost_projects: HashSet<&str> = lost.iter().filter_map(|p| o.projects.get(*p)).map(String::as_str).collect();
+    let mut replaced: Vec<String> = Vec::new();
+    for f in &plan.files {
+        let rel = safe_rel(&f.path)?.to_string();
+        let yours: Vec<String> = ledger
+            .iter()
+            .filter(|(_, x)| rel.starts_with("mods/") && !f.project.is_empty() && x.source == site && x.project == f.project)
+            .map(|(file, _)| format!("mods/{file}"))
+            .filter(|m| *m != rel && !o.files.contains(m) && here(m))
+            .collect();
+        if !yours.is_empty() && !same_game {
+            replaced.extend(yours);
+        } else if !yours.is_empty() || lost.contains(f.path.as_str()) || lost_projects.contains(f.project.as_str()) {
             continue;
         }
-        if let Ok(rel) = safe_rel(old) {
-            let _ = std::fs::remove_file(game.join(rel));
-            let _ = std::fs::remove_file(game.join(format!("{rel}.disabled")));
+        spare.insert(fresh.join(&rel), f.spare.clone());
+        let job = |path: PathBuf| Job { url: f.url.clone(), path, sha1: f.sha1.clone(), size: f.size };
+        if !net::present(&job(game.join(&rel))) && !net::present(&job(game.join(format!("{rel}.disabled")))) {
+            jobs.push(job(fresh.join(&rel)));
+            coming.push(rel);
         }
     }
-    // Pack files you switched off: remember them, so the new copy is switched off too.
-    let off: Vec<String> = plan
-        .files
-        .iter()
-        .filter_map(|f| safe_rel(&f.path).ok())
-        .filter(|rel| game.join(format!("{rel}.disabled")).exists())
-        .map(String::from)
-        .collect();
+    let (app2, id2) = (app.clone(), instance.clone());
+    if let Err(err) = get_files(jobs, &spare, move |done, total| progress(&app2, &id2, "Downloading the modpack", done, total)).await {
+        clear_new(&fresh);
+        return Err(err);
+    }
+
+    // Pack files you switched off: remembered by name and by which mod they are (a new version has a new name), so the
+    // new copy is switched off too.
+    let mut off: HashSet<String> = HashSet::new();
+    let mut off_ids: HashSet<String> = HashSet::new();
+    for rel in o.files.iter().chain(plan.files.iter().map(|f| &f.path)).filter_map(|p| safe_rel(p).ok()) {
+        let disabled = game.join(format!("{rel}.disabled"));
+        if disabled.exists() && !game.join(rel).exists() {
+            off.insert(rel.to_string());
+            off_ids.extend(crate::installed::mod_id(&disabled));
+        }
+    }
+    let inside = override_mods(&pack, &plan.overrides);
+    let new_paths: HashSet<&str> = plan.files.iter().map(|f| f.path.as_str()).chain(inside.iter().map(String::as_str)).collect();
+    // Old files are moved aside, not deleted: if one step fails, everything goes back to how it was.
+    let aside = new_files(&game);
+    let mut moved: Vec<String> = Vec::new();
+    let mut added: Vec<PathBuf> = Vec::new();
+    let put = |from: &Path, to: &Path| -> std::io::Result<()> {
+        if let Some(dir) = to.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::rename(from, to)
+    };
+    let swapped = (|| -> Result<(), String> {
+        let gone = o.files.iter().filter(|p| !new_paths.contains(p.as_str())).filter_map(|p| safe_rel(p).ok()).chain(replaced.iter().map(String::as_str)).flat_map(|r| [r.to_string(), format!("{r}.disabled")]);
+        for rel in gone.chain(coming.iter().cloned()) {
+            if game.join(&rel).is_file() {
+                put(&game.join(&rel), &aside.join(&rel)).map_err(|err| format!("Couldn't replace {rel} ({err}). Nothing was changed; close anything using it and try again."))?;
+                moved.push(rel);
+            }
+        }
+        for rel in &coming {
+            let to = game.join(rel);
+            put(&fresh.join(rel), &to).map_err(|err| format!("Couldn't put {rel} in place ({err}). Nothing was changed; try the update again."))?;
+            added.push(to);
+        }
+        Ok(())
+    })();
+    if let Err(err) = swapped {
+        for f in &added {
+            let _ = std::fs::remove_file(f);
+        }
+        let mut back = true;
+        for rel in &moved {
+            back &= put(&aside.join(rel), &game.join(rel)).is_ok();
+        }
+        clear_new(&fresh);
+        if back {
+            clear_new(&aside);
+        }
+        return Err(err);
+    }
+    clear_new(&fresh);
+    clear_new(&aside);
     let mut inst = load_instance(&instance)?;
     if plan.mc != inst.version || plan.loader != inst.loader || plan.loader_version != inst.loader_version {
         inst.version = plan.mc.clone();
@@ -1323,22 +1831,43 @@ pub async fn pack_update(app: AppHandle, instance: String) -> Result<PackResult,
         inst.profile = String::new(); // the next Play sets up the new game version
         crate::mc::save_instance(&inst)?;
     }
-    fill_pack(&app, &inst, &pack, &plan, true).await?;
-    for rel in off {
-        let on = game.join(&rel);
+    unpack_overrides(&pack, &game, &plan.overrides, true)?;
+    for rel in inside.iter().filter(|p| lost.contains(p.as_str())) {
+        let _ = std::fs::remove_file(game.join(rel));
+    }
+    for rel in new_paths.iter().filter_map(|p| safe_rel(p).ok()) {
+        let on = game.join(rel);
         let disabled = game.join(format!("{rel}.disabled"));
-        if on.exists() {
+        if on.exists() && (off.contains(rel) || crate::installed::mod_id(&on).is_some_and(|id| off_ids.contains(&id))) {
             let _ = std::fs::remove_file(&disabled);
             let _ = std::fs::rename(&on, &disabled);
         }
     }
-    record_pack(&instance, &o.project, &text(&newest, "id"), &text(&newest, "version_number"), &plan);
-    progress(&app, &instance, "Ready", 0, 0);
+    record_pack(&instance, &o.source, &o.project, &new_id, &new_version, &plan, &pack);
+    progress(app, &instance, "Ready", 0, 0);
     Ok(PackResult { instance: inst, skipped: plan.skipped })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn game_versions_in_a_line() {
+        let line = |l: &[&str]| super::games_line(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(line(&["1.21.11", "1.21.10", "1.21.9"]), "1.21.9 to 1.21.11");
+        assert_eq!(line(&["1.20.1", "1.21", "1.21.1", "1.21.4"]), "1.20.1, 1.21 to 1.21.1, 1.21.4");
+        assert_eq!(line(&["1.8.9", "1.12.2", "1.16.5", "1.18.2"]), "older ones, 1.12.2, 1.16.5, 1.18.2");
+        assert_eq!(line(&["26.1", "26.2-pre1"]), "26.1");
+        assert_eq!(line(&["25w14a"]), "25w14a");
+        assert_eq!(line(&[]), "");
+    }
+
+    #[test]
+    fn shared_packs_name_the_loader_alone() {
+        assert_eq!(super::pack_build("1.20.1", "1.20.1-47.2.0"), "47.2.0");
+        assert_eq!(super::pack_build("1.21.1", "21.1.77"), "21.1.77");
+        assert_eq!(super::loader_build("forge", "1.20.1", "47.2.0"), "1.20.1-47.2.0");
+    }
+
     #[test]
     fn packs_that_unpack_too_big_stop() {
         use std::io::Write;

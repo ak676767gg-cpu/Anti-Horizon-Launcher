@@ -14,7 +14,7 @@ pub fn root() -> PathBuf {
     ROOT.get_or_init(|| {
         let dir = crate::platform::data_dir().join("AntiHorizonLauncher");
         let _ = std::fs::create_dir_all(&dir);
-        dir
+        crate::platform::plain_path(dir)
     })
     .clone()
 }
@@ -31,7 +31,19 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     }
     let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(value).map_err(e)?).map_err(e)?;
+    // The last good copy of the files that hurt to lose; read_json falls back to it.
+    if kept_twice(path) && std::fs::read(path).is_ok_and(|b| serde_json::from_slice::<serde_json::Value>(&b).is_ok()) {
+        let _ = std::fs::copy(path, last_good(path));
+    }
     std::fs::rename(&tmp, path).map_err(e)
+}
+
+fn kept_twice(path: &Path) -> bool {
+    matches!(path.file_name().and_then(|n| n.to_str()), Some("settings.json" | "instance.json"))
+}
+
+fn last_good(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.last", path.display()))
 }
 
 /// Writes a file only this user may open, through a temporary file too. On Windows the user's own folders already keep
@@ -51,7 +63,11 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok().or_else(|| {
+        // Damaged: the copy from before the last save, for the files that have one.
+        kept_twice(path).then(|| std::fs::read(last_good(path)).ok())?.and_then(|b| serde_json::from_slice(&b).ok())
+    })
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -82,7 +98,8 @@ pub struct Settings {
     pub wait_in_tray: bool,
     /// Keep a copy of the setup in its own folder, to bring back after a reinstall (keep.rs).
     pub keep_setup: bool,
-    /// The launcher's look: "" for the starry night, "christmas" for red buttons, snow and the winter picture on Play.
+    /// The launcher's look: "" for the starry night, "christmas" for red buttons, snow and the winter picture on Play,
+    /// "newyear" for black and gold with fireworks.
     /// The client mod reads it from ~/.anti-horizon/theme.json for its own snow and title screen.
     pub theme: String,
 }
@@ -122,11 +139,23 @@ pub fn get_settings() -> Settings {
 pub fn save_settings(settings: Settings) -> Result<(), String> {
     let mut s = settings;
     s.memory_mb = s.memory_mb.clamp(1024, 65536);
-    if s.theme != "christmas" {
+    if s.theme != "christmas" && s.theme != "newyear" {
         s.theme = String::new();
     }
     let _ = write_json(&crate::platform::home().join(".anti-horizon").join("theme.json"), &serde_json::json!({ "theme": s.theme }));
-    write_json(&root().join("settings.json"), &s)
+    let before = load_settings();
+    let shared = before.friends_presence;
+    write_json(&root().join("settings.json"), &s)?;
+    if s.client_everywhere && !before.client_everywhere {
+        crate::presets::back_in();
+    }
+    if s.discord_status != before.discord_status {
+        crate::discord::switched(s.discord_status);
+    }
+    if s.friends_presence != shared {
+        crate::friends::sharing_changed(s.friends_presence);
+    }
+    Ok(())
 }
 
 /// This computer's memory in MB, so Settings can size the memory slider to it. 0 if the system won't say.

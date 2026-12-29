@@ -24,8 +24,48 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// Free room on the drive this folder is on, where the system says so.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: the path ends in a zero; the two counts that aren't wanted may be null.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        return (ok != 0).then_some(free);
+    }
+    #[cfg(not(windows))]
+    {
+        let out = Command::new("df").arg("-Pk").arg(dir).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|kb| kb * 1024)
+    }
+}
+
+/// Where Windows has the Downloads folder: people move it to another drive.
+#[cfg(windows)]
+fn windows_downloads() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath}};
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: Windows gives a text that ends in a zero, which is copied and then given back.
+    unsafe {
+        let ok = SHGetKnownFolderPath(&FOLDERID_Downloads, 0, std::ptr::null_mut(), &mut text) == 0 && !text.is_null();
+        let path = ok.then(|| {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            PathBuf::from(std::ffi::OsString::from_wide(std::slice::from_raw_parts(text, len)))
+        });
+        CoTaskMemFree(text as _);
+        path.filter(|p| p.is_absolute())
+    }
+}
+
 /// The Downloads folder.
 pub fn downloads() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = windows_downloads() {
+        return dir;
+    }
     if cfg!(target_os = "linux") {
         // Linux desktops can rename it (Téléchargements, Descargas); xdg-user-dir knows what it is called here.
         if let Ok(out) = Command::new("xdg-user-dir").arg("DOWNLOAD").output() {
@@ -39,19 +79,64 @@ pub fn downloads() -> PathBuf {
 }
 
 /// The command that opens a file, folder or web link with whatever the system uses for it.
+#[cfg(not(windows))]
 fn opener() -> Command {
-    if cfg!(windows) {
-        Command::new("explorer")
-    } else if cfg!(target_os = "macos") {
-        Command::new("open")
-    } else {
-        Command::new("xdg-open")
-    }
+    let mut cmd = Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    plain_env(&mut cmd);
+    cmd
 }
 
 /// Opens a folder in Explorer, Finder or the Linux file manager.
 pub fn open(path: &Path) {
-    let _ = opener().arg(path).spawn();
+    // Explorer splits what it's given at commas: in quotes the path stays whole.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        opened(Command::new("explorer").raw_arg(format!("\"{}\"", path.display())).spawn());
+    }
+    #[cfg(not(windows))]
+    opened(opener().arg(path).spawn());
+}
+
+/// Takes the launcher's own libraries and settings out of what a program it starts gets to see. Run from an AppImage,
+/// they point into its folder, and the game or the browser would load the wrong ones.
+pub fn plain_env(_cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    if let Some(own) = std::env::var("APPDIR").ok().filter(|d| !d.is_empty()) {
+        for (name, value) in std::env::vars_os() {
+            let Some(value) = value.to_str().filter(|v| v.contains(&own)) else { continue };
+            let rest: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.contains(&own)).collect();
+            if rest.is_empty() {
+                _cmd.env_remove(&name);
+            } else {
+                _cmd.env(&name, rest.join(":"));
+            }
+        }
+    }
+}
+
+/// The launcher's window, to say something in from anywhere.
+pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// Without the program that opens things (some small Linux systems), says so instead of doing nothing.
+fn opened(got: std::io::Result<std::process::Child>) {
+    if let (Err(_), Some(app)) = (got, APP.get()) {
+        let missing = if cfg!(target_os = "linux") { "Nothing on this computer opens files and folders. Install xdg-utils, then try again." } else { "That couldn't be opened." };
+        let _ = tauri::Emitter::emit(app, "trouble", missing);
+    }
+}
+
+/// A plain message box, for when there's no window yet.
+pub fn say(text: &str) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // SAFETY: both texts end in a zero and outlive the call.
+        unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide("Anti Horizon Launcher").as_ptr(), MB_ICONWARNING) };
+    }
+    #[cfg(not(windows))]
+    eprintln!("{text}");
 }
 
 /// Opens a web link in the default browser.
@@ -73,16 +158,43 @@ pub fn open_link(url: &str) -> std::io::Result<()> {
     if got as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// Text as the system's own programs read it from a file: on Windows in its code page (UTF-8 for anything that code page
+/// can't hold, which is the best that's left), elsewhere UTF-8.
+pub fn system_text(text: &str) -> Vec<u8> {
+    #[cfg(windows)]
+    if !text.is_ascii() {
+        use windows_sys::Win32::Globalization::{WideCharToMultiByte, CP_ACP, WC_NO_BEST_FIT_CHARS};
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut lost = 0;
+        // SAFETY: the lengths match the buffers; the first call only measures.
+        unsafe {
+            let n = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.as_ptr(), wide.len() as i32, std::ptr::null_mut(), 0, std::ptr::null(), &mut lost);
+            if n > 0 && lost == 0 {
+                let mut out = vec![0u8; n as usize];
+                if WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, wide.as_ptr(), wide.len() as i32, out.as_mut_ptr(), n, std::ptr::null(), std::ptr::null_mut()) == n {
+                    return out;
+                }
+            }
+        }
+    }
+    text.as_bytes().to_vec()
+}
+
 /// Shows a file selected in its folder.
 pub fn reveal(file: &Path) {
-    let _ = if cfg!(windows) {
-        Command::new("explorer").arg(format!("/select,{}", file.display())).spawn()
-    } else if cfg!(target_os = "macos") {
+    // Explorer reads its own command line: the quotes go round the path alone, or a folder with a space isn't found.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+    }
+    #[cfg(not(windows))]
+    opened(if cfg!(target_os = "macos") {
         Command::new("open").arg("-R").arg(file).spawn()
     } else {
         // Linux file managers have no one way to select a file, so open the folder it is in.
         opener().arg(file.parent().unwrap_or(file)).spawn()
-    };
+    });
 }
 
 /// This computer's memory in MB, or 0 if the system won't say.
@@ -121,9 +233,59 @@ pub fn memory_mb() -> u64 {
 /// player's worlds.
 #[cfg(windows)]
 pub fn to_bin(path: &Path) -> Result<(), String> {
+    let first = bin_once(path);
+    if first.is_ok() || !too_long(path) {
+        return first;
+    }
+    // The bin can't take paths over 260 letters: under a shorter name they usually fit.
+    let Some(parent) = path.parent() else { return first };
+    let short = (0..100).map(|n| parent.join(format!("~{n}"))).find(|p| !p.exists());
+    let Some(short) = short.filter(|p| std::fs::rename(path, p).is_ok()) else { return first };
+    bin_once(&short).inspect_err(|_| {
+        let _ = std::fs::rename(&short, path);
+    })
+}
+
+#[cfg(windows)]
+fn too_long(path: &Path) -> bool {
+    path.as_os_str().len() > 250 || std::fs::read_dir(path).into_iter().flatten().flatten().any(|d| match d.file_type() {
+        Ok(t) if t.is_dir() => too_long(&d.path()),
+        _ => d.path().as_os_str().len() > 250,
+    })
+}
+
+/// The major version of a Java, from the file that comes with it: 8, 17, 21.
+pub fn java_version(java: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(java.parent()?.parent()?.join("release")).ok()?;
+    let v = text.lines().find_map(|l| l.strip_prefix("JAVA_VERSION="))?.trim().trim_matches('"').to_string();
+    v.strip_prefix("1.").unwrap_or(&v).split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Java reads its start arguments in Windows' own code page, so a folder with other letters in its name can't be found.
+/// Windows keeps a second, plain name for such folders; that one is used where the real one can't be written.
+pub fn plain_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let text = path.to_string_lossy();
+        if !text.is_ascii() && system_text(&text) == text.as_bytes() {
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let mut out = vec![0u16; 1024];
+            // SAFETY: the name ends in a zero and the length is the buffer's.
+            let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide.as_ptr(), out.as_mut_ptr(), out.len() as u32) } as usize;
+            if n > 0 && n < out.len() {
+                return std::ffi::OsString::from_wide(&out[..n]).into();
+            }
+        }
+    }
+    path
+}
+
+#[cfg(windows)]
+fn bin_once(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{
-        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
     };
     let mut from: Vec<u16> = path.as_os_str().encode_wide().collect();
     from.extend([0, 0]);
@@ -132,12 +294,15 @@ pub fn to_bin(path: &Path) -> Result<(), String> {
         let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
         op.wFunc = FO_DELETE as _;
         op.pFrom = from.as_ptr();
-        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as _;
+        // Too big for the bin (or a drive without one): Windows asks before anything is gone for good.
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as _;
         let code = SHFileOperationW(&mut op);
         if op.fAnyOperationsAborted != 0 { -1 } else { code }
     };
     if code == 0 {
         Ok(())
+    } else if code == -1 {
+        Err("It wasn't deleted: it doesn't fit in the Recycle Bin, so it would have been gone for good.".into())
     } else {
         Err(format!("Windows couldn't move it to the Recycle Bin (code {code})."))
     }
@@ -156,8 +321,75 @@ pub fn to_bin(path: &Path) -> Result<(), String> {
     bin.delete(path).map_err(|err| format!("Couldn't move it to the Trash ({err})."))
 }
 
+/// Which process this number is right now, or None when there's none: numbers are used again, so the time it started
+/// says whether it's still the same one.
+#[cfg(windows)]
+pub fn process_mark(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+    // SAFETY: the handle is checked before use and closed after; the times are plain numbers Windows fills in.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut t: [FILETIME; 4] = std::mem::zeroed();
+        let [made, gone, kernel, user] = &mut t;
+        let ok = GetProcessTimes(process, made, gone, kernel, user) != 0;
+        // One that ended stays known for as long as anything holds on to it; waiting on it returns at once.
+        let open = WaitForSingleObject(process, 0) != 0;
+        CloseHandle(process);
+        (ok && open).then(|| format!("{}.{}", t[0].dwHighDateTime, t[0].dwLowDateTime))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn process_mark(pid: u32) -> Option<String> {
+    let out = Command::new("ps").env("LC_ALL", "C").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Waits (when called) until a process that isn't the launcher's own ends, and gives its exit code where the system says.
+#[cfg(windows)]
+pub fn process_end(pid: u32, _mark: &str) -> Option<Box<dyn FnOnce() -> Option<i32> + Send>> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+    // SAFETY: the handle is checked here, used only in the closure below, and closed there.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let process = process as usize;
+    Some(Box::new(move || unsafe {
+        let process = process as windows_sys::Win32::Foundation::HANDLE;
+        WaitForSingleObject(process, INFINITE);
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        ok.then_some(code as i32)
+    }))
+}
+
+#[cfg(not(windows))]
+pub fn process_end(pid: u32, mark: &str) -> Option<Box<dyn FnOnce() -> Option<i32> + Send>> {
+    let mark = mark.to_string();
+    Some(Box::new(move || {
+        while process_mark(pid).as_deref() == Some(mark.as_str()) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        None
+    }))
+}
+
 /// Ends a game process and whatever it started.
 pub fn kill(pid: u32) -> bool {
+    // Windows ends what it started along with it; elsewhere those are looked up first.
+    #[cfg(not(windows))]
+    if let Ok(out) = Command::new("pgrep").args(["-P", &pid.to_string()]).output() {
+        for child in String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
+            kill(child);
+        }
+    }
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("taskkill");
         c.args(["/PID", &pid.to_string(), "/T", "/F"]);
@@ -222,3 +454,17 @@ pub fn taskbar_icon(window: &tauri::WebviewWindow) {
 
 #[cfg(not(windows))]
 pub fn taskbar_icon(_window: &tauri::WebviewWindow) {}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn accents_in_the_system_code_page() {
+        assert_eq!(super::system_text("plain"), b"plain");
+        // Only checked where the code page is the Western one.
+        if unsafe { windows_sys::Win32::Globalization::GetACP() } == 1252 {
+            assert_eq!(super::system_text("Zo\u{eb}"), b"Zo\xeb");
+        }
+        // Not in that code page: left as UTF-8 instead of turned into question marks.
+        assert_eq!(super::system_text("\u{65e5}\u{672c}"), "\u{65e5}\u{672c}".as_bytes());
+    }
+}

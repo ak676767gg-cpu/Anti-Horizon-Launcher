@@ -1,15 +1,57 @@
 // Mod sets: named groups of an instance's mods ("PvP", "Building", "Recording") that switch on together in one click,
-// with every other mod switched off. Kept in the instance's sets.json as the mods' file names. Nothing is downloaded
-// or deleted: a set only switches files on and off, like the Content tab's switches.
+// with every other mod switched off. Kept in the instance's sets.json as "file name|mod ID": an update changes the file
+// name, and then the ID still finds the mod. (Older sets had file names only; the ID is added when they're next read.)
+// Nothing is downloaded or deleted: a set only switches files on and off, like the Content tab's switches.
 use crate::mc::{game_dir, instance_dir};
 use crate::store::{read_json, write_json};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Sets = BTreeMap<String, Vec<String>>;
 
 fn load(instance: &str) -> Result<Sets, String> {
-    Ok(read_json(&instance_dir(instance)?.join("sets.json")).unwrap_or_default())
+    let mut sets: Sets = read_json(&instance_dir(instance)?.join("sets.json")).unwrap_or_default();
+    let mut added = false;
+    for entry in sets.values_mut().flatten().filter(|x| !x.contains('|')) {
+        if let Some(id) = id_of(instance, entry) {
+            *entry = format!("{entry}|{id}");
+            added = true;
+        }
+    }
+    if added {
+        let _ = save(instance, &sets);
+    }
+    Ok(sets)
+}
+
+fn id_of(instance: &str, file: &str) -> Option<String> {
+    let dir = game_dir(instance).ok()?.join("mods");
+    crate::installed::mod_id(&dir.join(file)).or_else(|| crate::installed::mod_id(&dir.join(format!("{file}.disabled"))))
+}
+
+fn entry(instance: &str, file: String) -> String {
+    match id_of(instance, &file) {
+        Some(id) => format!("{file}|{id}"),
+        None => file,
+    }
+}
+
+/// The files here that a set means: the ones it names, and for a name that's gone, the file that is the same mod now.
+fn meant(instance: &str, set: &[String], now: &[(String, bool)]) -> BTreeSet<String> {
+    let mut ids: Option<Vec<(String, String)>> = None;
+    let mut out = BTreeSet::new();
+    for x in set {
+        let (file, id) = x.split_once('|').unwrap_or((x, ""));
+        if now.iter().any(|n| n.0 == file) {
+            out.insert(file.to_string());
+        } else if !id.is_empty() {
+            let ids = ids.get_or_insert_with(|| now.iter().filter_map(|n| Some((n.0.clone(), id_of(instance, &n.0)?))).collect());
+            if let Some((f, _)) = ids.iter().find(|(_, i)| i == id) {
+                out.insert(f.clone());
+            }
+        }
+    }
+    out
 }
 
 fn save(instance: &str, sets: &Sets) -> Result<(), String> {
@@ -46,14 +88,12 @@ pub struct SetView {
 pub fn list_sets(instance: String) -> Result<Vec<SetView>, String> {
     let sets = load(&instance)?;
     let now = mods(&instance)?;
-    let mut on: Vec<&String> = now.iter().filter(|m| m.1).map(|m| &m.0).collect();
-    on.sort();
+    let on: BTreeSet<String> = now.iter().filter(|m| m.1).map(|m| m.0.clone()).collect();
     Ok(sets
         .iter()
         .map(|(name, list)| {
-            let mut want: Vec<&String> = list.iter().filter(|m| now.iter().any(|n| &n.0 == *m)).collect();
-            want.sort();
-            SetView { name: name.clone(), mods: list.len(), missing: list.len() - want.len(), active: want == on }
+            let want = meant(&instance, list, &now);
+            SetView { name: name.clone(), mods: list.len(), missing: list.len().saturating_sub(want.len()), active: want == on }
         })
         .collect())
 }
@@ -69,7 +109,7 @@ pub fn save_set(instance: String, name: String) -> Result<(), String> {
     if sets.len() >= 24 && !sets.contains_key(&name) {
         return Err("That's a lot of sets: delete one first.".into());
     }
-    sets.insert(name, mods(&instance)?.into_iter().filter(|m| m.1).map(|m| m.0).collect());
+    sets.insert(name, mods(&instance)?.into_iter().filter(|m| m.1).map(|m| entry(&instance, m.0)).collect());
     save(&instance, &sets)
 }
 
@@ -87,17 +127,30 @@ pub fn apply_set(instance: String, name: String) -> Result<usize, String> {
         return Err("Close Minecraft before switching mod sets.".into());
     }
     let sets = load(&instance)?;
-    let want = sets.get(&name).ok_or_else(|| "That set isn't there any more.".to_string())?;
+    let set = sets.get(&name).ok_or_else(|| "That set isn't there any more.".to_string())?;
     let dir = game_dir(&instance)?.join("mods");
-    let mut changed = 0;
-    for (base, on) in mods(&instance)? {
+    let now = mods(&instance)?;
+    let want = meant(&instance, set, &now);
+    // Looked at before anything is switched: a name here both on and off would cost one of the two.
+    if let Some(twice) = now.iter().find(|m| m.1 && now.contains(&(m.0.clone(), false))) {
+        return Err(format!("{} is here twice, once on and once off. Remove one of the two first.", twice.0));
+    }
+    let mut done: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+    for (base, on) in now {
         let should = want.contains(&base);
         if should == on {
             continue;
         }
         let (from, to) = if should { (format!("{base}.disabled"), base.clone()) } else { (base.clone(), format!("{base}.disabled")) };
-        std::fs::rename(dir.join(&from), dir.join(&to)).map_err(|err| format!("Couldn't switch {base}: {err}"))?;
-        changed += 1;
+        let (from, to) = (dir.join(from), dir.join(to));
+        if let Err(err) = std::fs::rename(&from, &to) {
+            // All or nothing: the ones switched so far go back.
+            for (was, is) in done.iter().rev() {
+                let _ = std::fs::rename(is, was);
+            }
+            return Err(format!("Couldn't switch {base}: {err}. Your mods are as they were."));
+        }
+        done.push((from, to));
     }
-    Ok(changed)
+    Ok(done.len())
 }

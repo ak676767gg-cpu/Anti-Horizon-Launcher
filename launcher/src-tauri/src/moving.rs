@@ -3,7 +3,7 @@
 // original stays as it was. Mods that aren't out yet go on a waiting list, and the launcher says when one is.
 use crate::installed::{identify, local_files};
 use crate::mc::{self, game_dir, instance_dir, load_instance, Instance};
-use crate::mods::{build_for, ledger_path, load_ledger, mr_loaders, MODRINTH};
+use crate::mods::{build_for, change_ledger, load_ledger, mr_loaders, MODRINTH};
 use crate::store::{e, read_json, text, write_json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -50,8 +50,9 @@ async fn check(inst: &Instance, target: &str) -> Result<MoveCheck, String> {
     let files = local_files(base.clone()).await?;
     let mods: Vec<_> = files.into_iter().filter(|f| f.kind == "mod").collect();
     let mut ledger = load_ledger(&inst.id);
-    if identify(&mods, &mut ledger).await.unwrap_or(false) {
-        write_json(&ledger_path(&inst.id)?, &ledger)?;
+    let learned = identify(&mods, &mut ledger).await.unwrap_or_default();
+    if !learned.is_empty() {
+        change_ledger(&inst.id, |l| l.extend(learned))?;
     }
     let hashes: Vec<&str> = mods.iter().map(|f| f.sha1.as_str()).collect();
     let loaders = mr_loaders(&inst.loader, target);
@@ -98,7 +99,8 @@ async fn check(inst: &Instance, target: &str) -> Result<MoveCheck, String> {
                     out.ready.push(m);
                 }
                 Ok(None) => out.missing.push(m),
-                Err(_) => out.unknown.push(m),
+                // The site didn't answer about this one: it waits, and is looked up again later.
+                Err(_) => out.missing.push(m),
             }
         }
     }
@@ -152,7 +154,8 @@ pub async fn move_instance(app: AppHandle, instance: String, target: String) -> 
             .next()
             .ok_or_else(|| format!("{} has no build for Minecraft {target} yet.", crate::mods::loader_label(&inst.loader)))?
     };
-    let base: String = inst.name.split(" (").next().unwrap_or(&inst.name).chars().take(36).collect();
+    // "Survival (1.21.4)" becomes "Survival (1.21.11)"; "Survival (modded)" keeps its own words.
+    let base: String = inst.name.strip_suffix(&format!(" ({})", inst.version)).unwrap_or(&inst.name).chars().take(36).collect();
     // One that was only ever called by its version takes the new one's.
     let name = if base == inst.version { String::new() } else { format!("{base} ({target})") };
     let mut new = mc::create_instance(name, target.clone(), inst.loader.clone(), loader_version)?;
@@ -163,14 +166,30 @@ pub async fn move_instance(app: AppHandle, instance: String, target: String) -> 
     let (from, to) = (game_dir(&instance)?, game_dir(&id)?);
     let report = app.clone();
     let copy_id = id.clone();
+    crate::mods::unfinished_copy(&id, true);
     let copied = tokio::task::spawn_blocking(move || crate::imports::copy_game(&report, &copy_id, &from, &to, &["mods"])).await.map_err(e)?;
-    if let Err(err) = copied {
-        mc::progress(&app, &id, "Ready", 0, 0);
-        let _ = mc::delete_instance(id);
-        return Err(err);
-    }
+    let missed = match copied {
+        Ok((missed, _)) => missed,
+        Err(err) => {
+            mc::progress(&app, &id, "Ready", 0, 0);
+            let _ = std::fs::remove_dir_all(instance_dir(&id)?);
+            return Err(err);
+        }
+    };
+    // Mod sets find their mods by what they are, so they work with the new files too.
+    let _ = std::fs::copy(instance_dir(&instance)?.join("sets.json"), instance_dir(&id)?.join("sets.json"));
+    // The packs came along: what's known about them (name, icon, where from) does too.
+    let packs = load_ledger(&instance);
+    let _ = change_ledger(&id, |l| {
+        for (file, entry) in packs {
+            if !file.to_ascii_lowercase().ends_with(".jar") {
+                l.insert(file, entry);
+            }
+        }
+    });
 
-    let mut failed = Vec::new();
+    let mut failed = missed;
+    let mut off = Vec::new();
     let total = plan.ready.len();
     for (i, m) in plan.ready.iter().enumerate() {
         mc::progress(&app, &id, "Adding mods", i, total);
@@ -182,12 +201,16 @@ pub async fn move_instance(app: AppHandle, instance: String, target: String) -> 
             Ok(files) => {
                 // Switched off in the old instance: switched off here too.
                 if m.file.ends_with(".disabled") {
-                    if let Some(f) = files.first() {
-                        let _ = crate::mods::toggle_mod(id.clone(), "mod".into(), f.clone());
-                    }
+                    off.extend(files.files.first().cloned());
                 }
             }
             Err(_) => failed.push(m.title.clone()),
+        }
+    }
+    // Only once all are in: a mod that needs one of these switches it on while it's added.
+    for f in off {
+        if game_dir(&id)?.join("mods").join(&f).is_file() {
+            let _ = crate::mods::toggle_mod(id.clone(), "mod".into(), f);
         }
     }
     // Files no site knows come along switched off: the player can try them.
@@ -205,6 +228,7 @@ pub async fn move_instance(app: AppHandle, instance: String, target: String) -> 
     if !waiting.is_empty() {
         write_json(&waiting_path(&id)?, &waiting)?;
     }
+    crate::mods::unfinished_copy(&id, false);
     mc::progress(&app, &id, "Ready", 0, 0);
     Ok(Moved { instance: load_instance(&id)?, failed, waiting: waiting.len() })
 }
@@ -223,8 +247,9 @@ pub struct Arrived {
 /// Mods on any instance's waiting list that now have a build for it. Ones added since (by hand, or as something
 /// another mod needed) leave the list.
 #[tauri::command]
-pub async fn waiting_check() -> Vec<Arrived> {
+pub async fn waiting_check() -> Result<Vec<Arrived>, String> {
     let mut out = Vec::new();
+    let mut trouble = None;
     for view in mc::list_instances() {
         let inst = view.inst().clone();
         let Ok(path) = waiting_path(&inst.id) else { continue };
@@ -232,7 +257,14 @@ pub async fn waiting_check() -> Vec<Arrived> {
         let ledger = load_ledger(&inst.id);
         let still: Vec<Waiting> = list.into_iter().filter(|w| !ledger.values().any(|x| x.project == w.project && x.source == w.source)).collect();
         for w in &still {
-            if let Ok(Some(version)) = build_for(&w.source, &w.project, &inst.version, &inst.loader).await {
+            let found = match build_for(&w.source, &w.project, &inst.version, &inst.loader).await {
+                Ok(v) => v,
+                Err(why) => {
+                    trouble = Some(why);
+                    None
+                }
+            };
+            if let Some(version) = found {
                 out.push(Arrived {
                     instance: inst.id.clone(),
                     instance_name: inst.name.clone(),
@@ -244,9 +276,17 @@ pub async fn waiting_check() -> Vec<Arrived> {
                 });
             }
         }
+        // One you forgot while this was looking stays forgotten.
+        let now: Vec<Waiting> = read_json(&path).unwrap_or_default();
+        let still: Vec<Waiting> = still.into_iter().filter(|w| now.iter().any(|n| n.project == w.project && n.source == w.source)).collect();
+        out.retain(|a| a.instance != inst.id || still.iter().any(|w| w.project == a.project && w.source == a.source));
         let _ = if still.is_empty() { std::fs::remove_file(&path).map_err(e) } else { write_json(&path, &still) };
     }
-    out
+    // Nothing found and at least one couldn't be looked up: that isn't the same as nothing new.
+    match trouble {
+        Some(why) if out.is_empty() => Err(why),
+        _ => Ok(out),
+    }
 }
 
 /// What's still waiting in one instance (its Options tab lists them).

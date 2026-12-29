@@ -11,3 +11,6 @@ __pycache__/
 
 # The signed client the cosmetics service hands to launchers (client-publish.py): private
 cosmetics/service/client/
+
+# The small installer (installer/): its build folder
+/installer/target/

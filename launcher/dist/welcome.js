@@ -174,7 +174,7 @@ function wlBring() {
   const line = h("p", { class: "wl-line" }, `Saved on ${onDay(s.saved)}. Mods download again from Modrinth. Worlds aren't in the copy.`);
   const error = h("p", { class: "form-error", role: "alert" });
   const tick = (on, change) => h("input", { class: "tick", type: "checkbox", checked: on, onchange: (ev) => { change(ev.target.checked); label(); } });
-  const go = btn("", run, true), no = btn(wl.again ? "Not now" : "Start fresh", () => (wl.again ? wlEnd() : wlStep("pick")));
+  const go = btn("", run, true), no = btn(wl.again ? "Not now" : "Start fresh", () => (wl.again ? wlEnd("settings") : wlStep("pick")));
   wl.rows = new Map();
   const row = (id, pic, name, note, input) => {
     const now = h("span", { class: "wl-now" }), fill = h("span", { class: "wl-fill", "aria-hidden": "true" });
@@ -215,11 +215,17 @@ function wlBring() {
     }
     for (const r of res.versions) wlRow(r);
     for (const id of ["settings", "presets"]) if (want[id]) wlSay(id, "Back", "good");
-    if (want.settings) state.settings = await invoke("get_settings").catch(() => state.settings);
+    if (want.settings) {
+      state.settings = await invoke("get_settings").catch(() => state.settings);
+      themeCameBack();
+    }
     const bad = res.versions.filter((r) => r.error), gone = res.versions.flatMap((r) => (r.missing || []).map((f) => `${f} (${r.name})`));
     title.textContent = bad.length ? "Some of it's back" : gone.length ? "Almost everything's back" : "Everything's back";
-    line.textContent = gone.length ? `Modrinth doesn't have ${plural(gone.length, "file")}, so add ${gone.length === 1 ? "it" : "them"} again yourself: ${gone.slice(0, 4).join(", ")}${gone.length > 4 ? ` and ${gone.length - 4} more` : ""}.`
-      : bad.length ? "The ones that didn't work are still in the copy. You can try them again from Settings." : "Press Play and each version downloads its game files.";
+    const say = [
+      bad.length ? `${bad.map((r) => r.name || "One version").join(", ")} didn't come back. ${bad.length === 1 ? "It's" : "They're"} still in the copy, and you can try again from Settings.` : "",
+      gone.length ? `Modrinth doesn't have ${plural(gone.length, "file")}, so add ${gone.length === 1 ? "it" : "them"} again yourself: ${gone.slice(0, 4).join(", ")}${gone.length > 4 ? ` and ${gone.length - 4} more` : ""}.` : "",
+    ].filter(Boolean);
+    line.textContent = say.join(" ") || "Press Play and each version downloads its game files.";
     const done = btn("Let's play", () => wlEnd(), true);
     go.parentElement.replaceChildren(done);
     if (!wl.mouse) done.focus();
@@ -239,7 +245,8 @@ function wlSay(id, text, kind) {
 
 function wlRow(r) {
   wlSay(r.id, r.error ? "Didn't work" : "Back", r.error ? "bad" : "good");
-  if (r.error) wl.rows.get(r.id).now.title = r.error;
+  const row = wl.rows.get(r.id);
+  if (r.error && row) row.now.title = r.error;
 }
 
 /** How far each version is, from the Rust side. */
@@ -252,13 +259,21 @@ function wlProgress({ id, done, total, row }) {
 
 // ---------------------------------------------------------------- keeping the copy up to date
 
-let keepTimer;
+let keepTimer = 0;
 
 /** A little after something changed: the copy in its own folder is brought up to date. */
 function keepSoon() {
   if (wl.on) return;
   clearTimeout(keepTimer);
-  keepTimer = setTimeout(() => invoke("keep_save").catch(() => {}), 8000);
+  keepTimer = setTimeout(keepNow, 8000);
+}
+
+/** The same without the wait, when the launcher closes before then. */
+async function keepNow() {
+  if (!keepTimer) return;
+  clearTimeout(keepTimer);
+  keepTimer = 0;
+  await invoke("keep_save").catch(() => {});
 }
 
 /** The Saved setup part of Settings. */
@@ -266,7 +281,7 @@ async function renderKeep() {
   $("#s-keep").checked = state.settings.keep_setup !== false;
   const s = await invoke("welcome_state").catch(() => null);
   const kept = s?.saved;
-  $("#s-keep-text").textContent = kept ? `${plural(kept.instances.length, "version")}, saved on ${onDay(kept.saved)}.` : "Nothing saved yet. It's written a few seconds after something changes.";
+  $("#s-keep-text").textContent = kept ? `${plural(kept.instances.length, "version")}, saved on ${onDay(kept.saved)}.` : state.settings.keep_setup === false ? "Off, so nothing is saved." : "Nothing saved yet. It's written a few seconds after something changes.";
   const older = $("#s-keep-back");
   older.hidden = !s?.before;
   older.onclick = () => {

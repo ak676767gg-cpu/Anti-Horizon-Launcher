@@ -1,6 +1,6 @@
 [package]
 name = "anti-horizon-launcher"
-version = "0.9.2"
+version = "1.0.0"
 description = "Anti-Horizon Launcher: a fast Minecraft launcher with Modrinth and CurseForge mods"
 edition = "2021"
 
@@ -19,6 +19,8 @@ sha1 = "0.10"
 sha2 = "0.10"
 # Signs the cosmetics service's sign-in challenge with the account's Minecraft player key (RSA).
 ring = "0.17"
+# Worlds keep their name in a gzipped file (the zip crate uses the same one).
+flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Signed launcher updates: downloads the new NSIS setup and runs it in passive mode.
 tauri-plugin-updater = "2"
@@ -47,7 +49,7 @@ windows = { version = "0.62", features = ["Foundation", "Media_Control", "Storag
 # The window's WebView2, asked to give memory back while the launcher waits in the tray. Already part of the build
 # through Tauri (same version).
 webview2-com = "0.39"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Memory", "Win32_System_Com", "Win32_System_Pipes", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # Small and fast: one optimised unit, link-time optimisation, no debug symbols.
 [profile.release]

@@ -2,12 +2,17 @@
 // console.rs) with the instance id set before this runs; lines arrive as the same "game-log" events the main window gets.
 "use strict";
 
-// The main window keeps the theme in localStorage, which this window shares, so its accents match.
-try {
-  document.documentElement.dataset.theme = localStorage.getItem("ah.theme") === "christmas" ? "christmas" : "";
-} catch {
-  // Without storage the console keeps the usual gold.
+// The main window keeps the theme in localStorage, which this window shares, so its accents match, also after a change.
+function matchTheme() {
+  try {
+    const theme = localStorage.getItem("ah.theme");
+    document.documentElement.dataset.theme = ["christmas", "newyear"].includes(theme) ? theme : "";
+  } catch {
+    // Without storage the console keeps the usual gold.
+  }
 }
+matchTheme();
+addEventListener("storage", matchTheme);
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;

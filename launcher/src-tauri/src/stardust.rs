@@ -17,6 +17,12 @@ pub async fn stardust_claim() -> Result<Value, String> {
     call(Method::POST, "/v1/stardust/daily", None).await
 }
 
+/// The New Year gift: once for each player, while the service offers it (January 1).
+#[tauri::command]
+pub async fn stardust_new_year() -> Result<Value, String> {
+    call(Method::POST, "/v1/stardust/newyear", None).await
+}
+
 const STORE: &str = "https://anti-horizon.com/store/";
 
 /// Opens the website's store in the browser, signed in as the selected account: the service hands out a code that

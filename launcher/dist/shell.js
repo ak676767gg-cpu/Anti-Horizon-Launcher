@@ -210,7 +210,7 @@ function wireDeck() {
   addEventListener("keydown", (ev) => {
     if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || busyElsewhere()) return;
     if (ev.target.closest?.("input, select, textarea, [role=listbox], [role=menu], [role=option]")) return;
-    const step = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1 }[ev.key];
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
     if (!step || !DECK[deck.target + step]) return;
     ev.preventDefault();
     show(DECK[deck.target + step], { push: step * 2.2 });
@@ -392,6 +392,177 @@ function snowGo() {
 addEventListener("resize", () => { if (snow.on) { snow.W = 0; sizeSnow(); drawSnow(0); } });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(snowGo, 50); });
 
+// ---------------------------------------------------------------- fireworks (the New Year theme)
+
+// Fireworks as Minecraft lets them off: a rocket climbs on a trail of sparks and bursts into pixel sparks, in the game's
+// dye colours and its shapes (small ball, large ball, star, creeper, burst), some with trails, some twinkling. On Play
+// they never pause and go off all over the page; elsewhere now and then, high up, so lists stay easy to read. They stop
+// with reduced motion, "Moving background" off, or while a game runs or the window is hidden, and then the sky is plain
+// (a still firework would only look like a stain).
+const fire = { on: false, frame: 0, last: 0, next: 0, shots: [], quiet: null };
+const FIRE_COLOURS = ["#f0f0f0", "#decf2a", "#eb8844", "#e0443a", "#d88198", "#c354cd", "#9a55d8", "#6689d3", "#3fb6c9", "#41cd34"];
+const FIRE_GOLD = ["#f2c572", "#ffd98f"]; // the theme's own colour comes up more often than any other
+const FIRE_LIFE = 2.7, FIRE_DRAG = 1.9, FIRE_FALL = 26;
+
+// One spark in four sizes, smaller as it burns out, a dot to each letter.
+const SPARKS = [
+  ["..x..", "..x..", "xxxxx", "..x..", "..x.."],
+  [".....", "..x..", ".xxx.", "..x..", "....."],
+  [".....", ".....", ".xx..", ".xx..", "....."],
+  [".....", ".....", "..x..", ".....", "....."],
+];
+const sparkArt = new Map();
+function sparkOf(colour) {
+  let c = sparkArt.get(colour);
+  if (c) return c;
+  c = document.createElement("canvas");
+  c.width = 5 * SPARKS.length;
+  c.height = 5;
+  const g = c.getContext("2d");
+  SPARKS.forEach((rows, i) => rows.forEach((row, y) => [...row].forEach((dot, x) => {
+    if (dot !== "x") return;
+    g.fillStyle = colour;
+    g.fillRect(i * 5 + x, y, 1, 1);
+    if (i < 2 && x === 2 && y === 2) { g.fillStyle = "rgba(255,255,255,.75)"; g.fillRect(i * 5 + x, y, 1, 1); }
+  })));
+  sparkArt.set(colour, c);
+  return c;
+}
+
+// The two drawn shapes, as the right half of an outline from top to bottom; the left half mirrors it.
+const FIRE_STAR = [[0, 1], [0.35, 0.31], [0.95, 0.31], [0.38, -0.13], [0.61, -0.8], [0, -0.36]];
+const FIRE_CREEPER = [[0, 0.2], [0.2, 0.2], [0.2, 0.6], [0.6, 0.6], [0.6, 0.2], [0.2, 0.2], [0.2, 0], [0.4, 0], [0.4, -0.6], [0.2, -0.6], [0.2, -0.4], [0, -0.4]];
+const outline = (points) => points.slice(1).flatMap(([x, y], i) => [0, 1, 2, 3].flatMap((k) => {
+  const [a, b] = points[i], px = a + (x - a) * k / 4, py = b + (y - b) * k / 4;
+  return px ? [[px, -py], [-px, -py]] : [[px, -py]];
+}));
+
+/** Which way each spark of a burst flies, and how hard (1 is the edge of the burst). */
+function burst(shape) {
+  if (shape === "star") return outline(FIRE_STAR);
+  if (shape === "creeper") return outline(FIRE_CREEPER).map(([x, y]) => [x * 1.15, y * 1.15]);
+  if (shape === "burst") {
+    const lean = (Math.random() - 0.5) * 0.7;
+    return Array.from({ length: 46 }, () => [lean + (Math.random() - 0.5) * 0.8, -0.15 - Math.random() * 0.95]);
+  }
+  // A ball: points spread evenly over a sphere, seen from the front.
+  const n = shape === "large" ? 92 : 44;
+  return Array.from({ length: n }, (_, i) => {
+    const y = 1 - (2 * i + 1) / n, r = Math.sqrt(1 - y * y), a = i * 2.39996, hard = 0.88 + Math.random() * 0.16;
+    return [Math.cos(a) * r * hard, y * hard];
+  });
+}
+
+const anyOf = (list) => list[Math.floor(Math.random() * list.length)];
+
+function newShot(W, H, home) {
+  const shape = anyOf(["small", "small", "large", "large", "large", "star", "creeper", "burst"]);
+  const colour = () => (Math.random() < 0.3 ? anyOf(FIRE_GOLD) : anyOf(FIRE_COLOURS));
+  const drawn = shape === "star" || shape === "creeper"; // kept off the edges and the title, or nobody sees what it is
+  // The next one goes off away from the last, so they cover the page instead of bunching up.
+  let x, y, far = 0;
+  for (let i = 0; i < 4; i++) {
+    const px = W * (drawn ? 0.15 + Math.random() * 0.7 : 0.04 + Math.random() * 0.92), py = H * (home ? (drawn ? 0.24 + Math.random() * 0.2 : 0.1 + Math.random() * 0.68) : 0.08 + Math.random() * 0.2);
+    const d = Math.min(...fire.shots.slice(-3).map((s) => Math.hypot(s.x - px, s.y - py)), 1e6);
+    if (i === 0 || d > far) { x = px; y = py; far = d; }
+  }
+  const size = Math.min(W, H) * (shape === "small" ? 0.11 : shape === "burst" ? 0.2 : 0.17 + Math.random() * 0.06);
+  return { t: 0, up: 0.55 + Math.random() * 0.35, x, y, size, from: Math.min(H - y + 10, H * 0.42), drift: (Math.random() - 0.5) * 50, sparks: burst(shape), colours: [colour(), colour()], fade: colour(), trail: Math.random() < 0.45, twinkle: Math.random() < 0.4 };
+}
+
+function lightFireworks(on) {
+  fire.on = on;
+  $("#fire").hidden = !on;
+  cancelAnimationFrame(fire.frame);
+  fire.frame = 0;
+  fire.next = 0;
+  fire.shots = [];
+  if (on) { sizeFire(); fireGo(); }
+}
+
+function sizeFire() {
+  const c = $("#fire"), dpr = Math.min(2, devicePixelRatio || 1);
+  c.width = Math.round(innerWidth * dpr);
+  c.height = Math.round(innerHeight * dpr);
+  c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function drawFire(dt) {
+  const g = $("#fire").getContext("2d"), W = innerWidth, H = innerHeight;
+  const home = document.body.dataset.view === "play";
+  g.clearRect(0, 0, W, H);
+  g.imageSmoothingEnabled = false;
+  fire.next -= dt;
+  if (fire.next <= 0) {
+    fire.next = home ? 0.24 + Math.random() * 0.3 : 2.5 + Math.random() * 2.5;
+    fire.shots.push(newShot(W, H, home));
+    const text = home ? $("#hero").getBoundingClientRect() : null;
+    fire.quiet = text && { l: text.left - 16, t: text.top - 16, r: text.right + 16, b: text.bottom + 16 };
+  }
+  fire.shots = fire.shots.filter((s) => (s.t += dt) < s.up + FIRE_LIFE);
+  const dot = W > 1700 ? 3 : 2, q = fire.quiet;
+  // Behind the words on Play a spark is faint, so they stay easy to read.
+  const spark = (art, stage, x, y, alpha) => {
+    if (q && x > q.l && x < q.r && y > q.t && y < q.b) alpha *= 0.28;
+    if (alpha <= 0.02) return;
+    g.globalAlpha = alpha;
+    g.drawImage(art, stage * 5, 0, 5, 5, Math.round(x / dot) * dot - 2 * dot, Math.round(y / dot) * dot - 2 * dot, 5 * dot, 5 * dot);
+  };
+  for (const s of fire.shots) {
+    if (s.t < s.up) {
+      const rocket = sparkOf("#ffd98f");
+      for (let k = 0; k < 7; k++) {
+        const t = s.t - k * 0.035;
+        if (t < 0) break;
+        const p = 1 - (1 - t / s.up) ** 2;
+        spark(rocket, k ? (k < 4 ? 2 : 3) : 1, s.x - s.drift * (1 - p) + (k ? Math.sin(k * 9 + s.x) * 3 : 0), s.y + s.from * (1 - p), 0.85 - k * 0.11);
+      }
+      continue;
+    }
+    const age = s.t - s.up, u = age / FIRE_LIFE;
+    if (age < 0.16) {
+      const r = s.size * 0.7, glow = g.createRadialGradient(s.x, s.y, 0, s.x, s.y, r);
+      glow.addColorStop(0, "rgba(255,244,214,.3)");
+      glow.addColorStop(1, "rgba(255,244,214,0)");
+      g.globalAlpha = 1 - age / 0.16;
+      g.fillStyle = glow;
+      g.fillRect(s.x - r, s.y - r, r * 2, r * 2);
+    }
+    const art = [sparkOf(s.colours[0]), sparkOf(s.colours[1])], late = sparkOf(s.fade);
+    for (let k = s.trail ? 2 : 0; k >= 0; k--) {
+      const t = age - k * 0.09;
+      if (t < 0) continue;
+      // Air holds the sparks back while they start to fall.
+      const out = (1 - Math.exp(-FIRE_DRAG * t)) * 1.12, sink = FIRE_FALL * t * t * 0.5;
+      const lit = (u < 0.5 ? 1 : 2 - 2 * u) * (1 - k * 0.35);
+      s.sparks.forEach(([dx, dy], i) => {
+        if (s.twinkle && u > 0.45 && Math.floor(age * 12 + i * 1.7) % 3 === 0) return;
+        spark(u > 0.55 ? late : art[i % 2], Math.min(3, Math.floor(u * 3.4) + (k ? 1 : 0)), s.x + dx * s.size * out, s.y + dy * s.size * out + sink, lit);
+      });
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+function fireGo() {
+  if (!fire.on || fire.frame) return;
+  fire.last = performance.now();
+  const step = (now) => {
+    fire.frame = 0;
+    if (!fire.on) return;
+    if (snowStill()) {
+      fire.shots = [];
+      return $("#fire").getContext("2d").clearRect(0, 0, innerWidth, innerHeight); // fireGo() starts them again
+    }
+    drawFire(Math.min(0.05, (now - fire.last) / 1000));
+    fire.last = now;
+    fire.frame = requestAnimationFrame(step);
+  };
+  fire.frame = requestAnimationFrame(step);
+}
+addEventListener("resize", () => { if (fire.on) sizeFire(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(fireGo, 50); });
+
 // ---------------------------------------------------------------- the art behind Play
 
 /** Shows a picture behind the Play page (or the stars, with none), fading from the one before. */
@@ -408,7 +579,10 @@ function setArt(src, spot = "50% 50%") {
     }
     $("#art").classList.toggle("none", !src);
   };
-  if (!src) return leave();
+  if (!src) {
+    leave();
+    return meteorSoon();
+  }
   const img = new Image(1280, 720);
   img.alt = "";
   img.draggable = false;

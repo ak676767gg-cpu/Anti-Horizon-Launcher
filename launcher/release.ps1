@@ -14,6 +14,7 @@ param(
   [string]$Version = "",
   [string]$Notes = "",
   [string]$Base = "https://anti-horizon.com/launcher",
+  [switch]$NoCurseForge,
   [switch]$AllowHttp # test builds only: lets the updater fetch from a local http server
 )
 $ErrorActionPreference = "Stop"
@@ -54,19 +55,19 @@ $env:TAURI_SIGNING_PRIVATE_KEY = [IO.File]::ReadAllText($key).Trim()
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $keyPassword
 # The launcher's CurseForge API key, built into the app. Without the file, the release has Modrinth only.
 $cfKey = Join-Path $keyDir "curseforge-key.txt"
-if (Test-Path $cfKey) {
+if ((Test-Path $cfKey) -and -not $NoCurseForge) {
   $env:AH_CURSEFORGE_KEY = [IO.File]::ReadAllText($cfKey).Trim()
   "CurseForge: on (key from $cfKey)"
 } else {
   Remove-Item Env:AH_CURSEFORGE_KEY -ErrorAction SilentlyContinue
-  "CurseForge: off (no $cfKey yet)"
+  "CurseForge: off"
 }
 # The Microsoft sign-in app ID, built in the same way: it isn't in the source, so builds of the public code can't use it.
 $msa = Join-Path $keyDir "msa-client-id.txt"
 if (-not (Test-Path $msa)) { throw "The Microsoft sign-in ID isn't in $msa." }
 $env:AH_MSA_CLIENT_ID = [IO.File]::ReadAllText($msa).Trim()
 # The Anti-Horizon client that presets install ships inside the launcher: take the newest build of the client project.
-$clientJar = Join-Path $env:USERPROFILE "anti-horizon-client\build\libs\anti-horizon-client.jar"
+$clientJar = Join-Path $env:USERPROFILE "anti-horizon-client\build\libs\anti-horizon-client-bundle.jar"
 if (Test-Path $clientJar) {
   Copy-Item $clientJar (Join-Path $root "src-tauri\presets\anti-horizon-client.jar") -Force
   "Client: $clientJar"

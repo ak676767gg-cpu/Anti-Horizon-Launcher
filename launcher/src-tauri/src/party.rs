@@ -1,9 +1,15 @@
 // Party: friends start Minecraft together on one mod setup and one server, through the Anti Horizon service
 // (cosmetics/service/src/party.js). The leader shares an instance as a share code; the others get it with the code,
 // say they're ready, and every game starts when the leader presses Start.
-use crate::cosmetics::call;
 use reqwest::Method;
 use serde_json::{json, Value};
+
+/// Asks the service about the party. Every answer says which voice call is the party's now, or that you're in none.
+async fn call(method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let answer = crate::cosmetics::call(method, path, body).await?;
+    crate::voice::party_is(&answer);
+    Ok(answer)
+}
 
 fn player(uuid: &str) -> Result<String, String> {
     if uuid.len() == 32 && uuid.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -52,9 +58,9 @@ pub async fn party_answer(party: String, yes: bool) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn party_leave() -> Result<Value, String> {
-    let left = call(Method::POST, "/v1/party/leave", None).await?;
-    crate::voice::left_party();
-    Ok(left)
+    // Out of the call straight away, even if the service can't be reached.
+    crate::voice::party_is(&Value::Null);
+    call(Method::POST, "/v1/party/leave", None).await
 }
 
 #[tauri::command]

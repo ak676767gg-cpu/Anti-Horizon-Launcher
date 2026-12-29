@@ -1,11 +1,12 @@
 // Friends: people who play with Anti Horizon, added by name, who see each other online and on which server (with a
 // Join button), through the Anti Horizon service. Both have to add each other; until then it's a request. Settings
 // can turn off showing yourself.
-use crate::cosmetics::call;
+use crate::cosmetics::{call, call_as};
 use crate::mc::Instance;
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 #[tauri::command]
 pub async fn friends_get() -> Result<Value, String> {
@@ -82,38 +83,100 @@ pub async fn chat_report(uuid: String, reason: String, block: bool) -> Result<Va
     call(Method::POST, "/v1/reports", Some(json!({ "uuid": player(&uuid)?, "reason": reason, "block": block }))).await
 }
 
-/// A game started: friends see you're playing (the client mod adds which server, once you join one).
-pub fn online(inst: &Instance) {
+/// A game that's open: its instance, the account it plays as, and what friends see ("Fabric 1.21.11").
+struct Playing {
+    id: String,
+    uuid: String,
+    version: String,
+}
+
+static PLAYING: Mutex<Vec<Playing>> = Mutex::new(Vec::new());
+static LOOPING: AtomicBool = AtomicBool::new(false);
+
+/// Each account that has a game open, with its newest game.
+fn playing() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for p in PLAYING.lock().unwrap().iter().rev() {
+        if !out.iter().any(|(uuid, _)| *uuid == p.uuid) {
+            out.push((p.uuid.clone(), p.version.clone()));
+        }
+    }
+    out
+}
+
+fn who(uuid: &str) -> Option<&str> {
+    Some(uuid).filter(|u| !u.is_empty())
+}
+
+async fn say() {
     if !crate::store::load_settings().friends_presence {
         return;
     }
-    let version = crate::discord::shown_name(inst);
+    for (uuid, version) in playing() {
+        let _ = call_as(who(&uuid), Method::POST, "/v1/presence", Some(json!({ "version": version }))).await;
+    }
+}
+
+/// A game started: friends see you're playing (the client mod adds which server, once you join one). It's said as the
+/// account that plays, whichever is picked in the launcher meanwhile.
+pub fn online(id: &str, inst: &Instance, uuid: &str) {
+    {
+        let mut all = PLAYING.lock().unwrap();
+        all.retain(|p| p.id != id);
+        all.push(Playing { id: id.into(), uuid: uuid.into(), version: crate::discord::shown_name(inst) });
+    }
+    tauri::async_runtime::spawn(say());
     if LOOPING.swap(true, Ordering::SeqCst) {
-        // Already saying so for another game: just the new version, once.
-        tauri::async_runtime::spawn(async move {
-            let _ = call(Method::POST, "/v1/presence", Some(json!({ "version": version }))).await;
-        });
         return;
     }
     // Again every two minutes while a game is open: the service forgets a player after three. (The client mod says
     // it every minute too, with the server.)
     tauri::async_runtime::spawn(async move {
         loop {
-            let _ = call(Method::POST, "/v1/presence", Some(json!({ "version": version }))).await;
             tokio::time::sleep(std::time::Duration::from_secs(120)).await;
-            if !crate::mc::any_running() || !crate::store::load_settings().friends_presence {
-                break;
+            if playing().is_empty() {
+                LOOPING.store(false, Ordering::SeqCst);
+                // One that started this very moment saw the loop still going.
+                if playing().is_empty() || LOOPING.swap(true, Ordering::SeqCst) {
+                    break;
+                }
             }
+            say().await;
         }
-        LOOPING.store(false, Ordering::SeqCst);
     });
 }
 
-static LOOPING: AtomicBool = AtomicBool::new(false);
-
-/// Every game closed: friends see you offline straight away (otherwise it would take a couple of minutes).
-pub fn offline() {
+/// A game closed. Once its account has no other open, friends see it offline straight away (otherwise it would take a
+/// couple of minutes).
+pub fn stopped(id: &str) {
+    let uuid = {
+        let mut all = PLAYING.lock().unwrap();
+        let Some(i) = all.iter().position(|p| p.id == id) else { return };
+        let gone = all.remove(i);
+        if all.iter().any(|p| p.uuid == gone.uuid) { None } else { Some(gone.uuid) }
+    };
     tauri::async_runtime::spawn(async move {
-        let _ = call(Method::DELETE, "/v1/presence", None).await;
+        match uuid {
+            Some(uuid) => {
+                let _ = call_as(who(&uuid), Method::DELETE, "/v1/presence", None).await;
+            }
+            None => say().await,
+        }
+    });
+}
+
+/// "Friends see you" was switched while playing: it counts now, not from the next game. The client mod is told too, or it
+/// would go on saying which server you're on.
+pub fn sharing_changed(on: bool) {
+    tauri::async_runtime::spawn(async move {
+        for (uuid, _) in playing() {
+            if let Ok(account) = crate::auth::account_of(&uuid).await {
+                crate::cosmetics::share_token(&account).await;
+            }
+            if !on {
+                let _ = call_as(who(&uuid), Method::DELETE, "/v1/presence", None).await;
+            }
+        }
+        say().await;
     });
 }

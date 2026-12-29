@@ -61,8 +61,39 @@ fn send(pipe: &mut Pipe, op: u32, body: &Value) -> std::io::Result<()> {
     pipe.flush()
 }
 
+/// Waits up to five seconds for this many bytes. A Windows pipe has no time limit of its own: without this, a Discord
+/// that hangs would keep this thread, and every status after it, waiting for good.
+#[cfg(windows)]
+fn ready(pipe: &Pipe, bytes: usize) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mut there = 0u32;
+        // SAFETY: the handle is open for as long as `pipe` is; only the count is asked for, the other pointers may be null.
+        let ok = unsafe { PeekNamedPipe(pipe.as_raw_handle() as _, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut there, std::ptr::null_mut()) };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if there as usize >= bytes {
+            return Ok(());
+        }
+        if std::time::Instant::now() > until {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+/// The socket has its time limit already (see open).
+#[cfg(unix)]
+fn ready(_pipe: &Pipe, _bytes: usize) -> std::io::Result<()> {
+    Ok(())
+}
+
 fn recv(pipe: &mut Pipe) -> std::io::Result<(u32, Value)> {
     let mut head = [0u8; 8];
+    ready(pipe, head.len())?;
     pipe.read_exact(&mut head)?;
     let op = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
     let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
@@ -70,7 +101,11 @@ fn recv(pipe: &mut Pipe) -> std::io::Result<(u32, Value)> {
         return Err(std::io::Error::other("Discord sent too much"));
     }
     let mut buf = vec![0; len];
-    pipe.read_exact(&mut buf)?;
+    // In pieces: a long answer can be more than the pipe holds at once.
+    for part in buf.chunks_mut(1024) {
+        ready(pipe, part.len())?;
+        pipe.read_exact(part)?;
+    }
     Ok((op, serde_json::from_slice(&buf).unwrap_or(Value::Null)))
 }
 
@@ -116,11 +151,44 @@ pub(crate) fn shown_name(inst: &Instance) -> String {
     format!("{loader} {}", inst.version)
 }
 
-/// A game started: show it.
-pub fn playing(id: &str, inst: &Instance) {
-    if !crate::store::load_settings().discord_status {
+fn on() -> bool {
+    crate::store::load_settings().discord_status
+}
+
+/// The switch in Settings was changed: a game that's running shows, or stops showing, straight away.
+pub fn switched(on: bool) {
+    let last = SHOWING.lock().unwrap().last().map(|(_, a)| a.clone());
+    if let Some(a) = last {
+        put(if on { a } else { Value::Null });
+    }
+}
+
+/// While a game runs and Discord isn't connected (opened later, or restarted), looks for it now and then.
+fn keep_looking() {
+    static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    if LOOKING.swap(true, Ordering::SeqCst) {
         return;
     }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        let last = {
+            let showing = SHOWING.lock().unwrap();
+            if showing.is_empty() {
+                LOOKING.store(false, Ordering::SeqCst);
+                return;
+            }
+            showing.last().map(|(_, a)| a.clone())
+        };
+        let gone = PIPE.try_lock().is_ok_and(|p| p.is_none());
+        if let Some(a) = last.filter(|_| gone && on()) {
+            put(a);
+        }
+    });
+}
+
+/// A game started: show it.
+pub fn playing(id: &str, inst: &Instance) {
     // Discord wants 2 to 128 characters in each line.
     let mut details: String = inst.name.chars().take(100).collect();
     if details.chars().count() < 2 {
@@ -136,7 +204,11 @@ pub fn playing(id: &str, inst: &Instance) {
     let mut showing = SHOWING.lock().unwrap();
     showing.retain(|(x, _)| x != id);
     showing.push((id.to_string(), activity.clone()));
-    put(activity);
+    drop(showing);
+    if on() {
+        put(activity);
+    }
+    keep_looking();
 }
 
 /// A game closed: show the newest one still open, or nothing.
@@ -144,7 +216,7 @@ pub fn stopped(id: &str) {
     let mut showing = SHOWING.lock().unwrap();
     let before = showing.len();
     showing.retain(|(x, _)| x != id);
-    if showing.len() == before {
+    if showing.len() == before || !on() {
         return;
     }
     put(showing.last().map(|(_, a)| a.clone()).unwrap_or(Value::Null));

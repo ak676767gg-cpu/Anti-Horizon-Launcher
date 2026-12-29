@@ -10,6 +10,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const KEEP_AUTO: usize = 5;
+/// Copies from before a restore: as many as this are kept per world.
+const KEEP_RESTORE: usize = 3;
 /// Worlds bigger than this aren't backed up on their own (it would hold up the install); by hand they still are.
 const AUTO_LIMIT: u64 = 3 << 30;
 
@@ -20,6 +22,15 @@ pub struct Backup {
     size: u64,
     /// "auto" (before an update), "manual", or "restore" (the world as it was before a restore).
     kind: String,
+    /// Files of the world that couldn't be read, so they aren't in it.
+    skipped: usize,
+}
+
+/// Every world here that has backups, by folder name: a deleted world's are still there.
+pub(crate) fn worlds(instance: &str) -> Vec<String> {
+    let Ok(dir) = instance_dir(instance) else { return Vec::new() };
+    std::fs::read_dir(dir.join("backups")).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into_owned())
+        .filter(|w| list(instance, w).is_ok_and(|l| !l.is_empty())).collect()
 }
 
 fn folder(instance: &str, world: &str) -> Result<PathBuf, String> {
@@ -45,6 +56,7 @@ fn list(instance: &str, world: &str) -> Result<Vec<Backup>, String> {
                 kind: kind.to_string(),
                 size: f.metadata().map(|m| m.len()).unwrap_or(0),
                 file: name,
+                skipped: 0,
             })
         })
         .collect();
@@ -75,16 +87,19 @@ fn changed(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn add_dir(zip: &mut zip::ZipWriter<std::fs::File>, opts: zip::write::SimpleFileOptions, root: &Path, dir: &Path) -> Result<(), String> {
+fn add_dir(zip: &mut zip::ZipWriter<std::fs::File>, opts: zip::write::SimpleFileOptions, root: &Path, dir: &Path, skipped: &mut usize) -> Result<(), String> {
     for x in std::fs::read_dir(dir).map_err(e)?.flatten() {
         let p = x.path();
         let rel = p.strip_prefix(root).map_err(e)?.to_string_lossy().replace('\\', "/");
         if p.is_dir() {
             zip.add_directory(format!("{rel}/"), opts).map_err(e)?;
-            add_dir(zip, opts, root, &p)?;
+            add_dir(zip, opts, root, &p, skipped)?;
         } else if rel != "session.lock" {
             // A file the game holds open can't always be read: skip it rather than fail the whole backup.
-            let Ok(mut f) = std::fs::File::open(&p) else { continue };
+            let Ok(mut f) = std::fs::File::open(&p) else {
+                *skipped += 1;
+                continue;
+            };
             zip.start_file(rel, opts).map_err(e)?;
             std::io::copy(&mut f, zip).map_err(e)?;
         }
@@ -109,14 +124,15 @@ fn make(instance: &str, world: &str, kind: &str) -> Result<Backup, String> {
     let file = std::fs::File::create(&tmp).map_err(e)?;
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(3));
-    let made = add_dir(&mut zip, opts, &src, &src).and_then(|_| zip.finish().map(|mut f| f.flush()).map_err(e).map(|_| ()));
+    let mut skipped = 0;
+    let made = add_dir(&mut zip, opts, &src, &src, &mut skipped).and_then(|_| zip.finish().map(|mut f| f.flush()).map_err(e).map(|_| ()));
     if let Err(err) = made {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("Couldn't back up {world}: {err}"));
     }
     std::fs::rename(&tmp, dir.join(&name)).map_err(e)?;
     let size = std::fs::metadata(dir.join(&name)).map(|m| m.len()).unwrap_or(0);
-    Ok(Backup { file: name, created, size, kind: kind.to_string() })
+    Ok(Backup { file: name, created, size, kind: kind.to_string(), skipped })
 }
 
 /// Before mods or a modpack change: every world played since its last backup gets one. Quietly skips what it can't
@@ -159,6 +175,10 @@ pub fn list_backups(instance: String, world: String) -> Result<Vec<Backup>, Stri
 
 #[tauri::command(async)]
 pub fn backup_world(instance: String, world: String) -> Result<Backup, String> {
+    // The game writes to its world all the time: a copy made meanwhile can be half old and half new.
+    if crate::mc::is_running(&instance) {
+        return Err("Close Minecraft before backing up a world, so the copy is whole.".into());
+    }
     make(&instance, &world, "manual")
 }
 
@@ -182,11 +202,35 @@ pub fn restore_backup(instance: String, world: String, file: String) -> Result<(
     let dest = world_dir(&instance, &world)?;
     if dest.join("level.dat").exists() {
         make(&instance, &world, "restore")?;
+        for old in list(&instance, &world)?.iter().filter(|b| b.kind == "restore" && b.file != file).skip(KEEP_RESTORE) {
+            let _ = std::fs::remove_file(folder(&instance, &world)?.join(&old.file));
+        }
     }
-    // Unpack beside the world first; only once that worked does it take the world's place.
-    let tmp = dest.with_file_name(format!("{}.restoring", safe_file(&world)?));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(e)?;
+    // Unpacked outside the saves folder first (in there it would show up as a world); only once that worked does it
+    // take the world's place, and the old world is moved aside until it has.
+    let work = game_dir(&instance)?.join(".anti-horizon-restore");
+    let _ = std::fs::remove_dir_all(&work);
+    let done = unpack(&mut zip, &work.join("new")).and_then(|()| swap(&work.join("new"), &dest, &work.join("old")));
+    let _ = std::fs::remove_dir_all(&work);
+    done
+}
+
+/// Puts `new` where `dest` is. If anything in the world is in use, the move fails as a whole and the world stays as it is.
+fn swap(new: &Path, dest: &Path, aside: &Path) -> Result<(), String> {
+    if dest.exists() {
+        std::fs::rename(dest, aside).map_err(|err| format!("Couldn't replace the world, so it was left as it is. Is it open somewhere? ({err})"))?;
+    }
+    if let Err(err) = std::fs::create_dir_all(dest.parent().unwrap_or(dest)).and_then(|()| std::fs::rename(new, dest)) {
+        if aside.exists() {
+            std::fs::rename(aside, dest).map_err(e)?;
+        }
+        return Err(format!("Couldn't put the backup in place, so the world was left as it is ({err})."));
+    }
+    Ok(())
+}
+
+fn unpack(zip: &mut zip::ZipArchive<std::fs::File>, tmp: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(tmp).map_err(e)?;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(e)?;
         let Some(rel) = entry.enclosed_name() else { continue };
@@ -201,8 +245,33 @@ pub fn restore_backup(instance: String, world: String, file: String) -> Result<(
         let mut f = std::fs::File::create(&out).map_err(e)?;
         std::io::copy(&mut entry, &mut f).map_err(e)?;
     }
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|err| format!("Couldn't replace the world (is it open somewhere?): {err}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swap;
+
+    #[test]
+    fn a_world_in_use_stays_whole() {
+        let dir = std::env::temp_dir().join(format!("ah-swap-{}", std::process::id()));
+        let (new, dest, old) = (dir.join("work/new"), dir.join("saves/World"), dir.join("work/old"));
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(new.join("level.dat"), "backup").unwrap();
+        std::fs::write(dest.join("level.dat"), "now").unwrap();
+        std::fs::write(dest.join("extra.dat"), "now").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::File::options().read(true).share_mode(0).open(dest.join("extra.dat")).unwrap();
+            assert!(swap(&new, &dest, &old).is_err());
+            drop(held);
+            assert_eq!(std::fs::read_to_string(dest.join("level.dat")).unwrap(), "now");
+        }
+        swap(&new, &dest, &old).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("level.dat")).unwrap(), "backup");
+        assert!(!dest.join("extra.dat").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
-    std::fs::rename(&tmp, &dest).map_err(e)
 }

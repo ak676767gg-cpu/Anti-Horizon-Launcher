@@ -57,6 +57,11 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Whether a version is being downloaded or got ready.
+pub(crate) fn getting_ready() -> bool {
+    !BUSY.lock().unwrap().is_empty()
+}
+
 /// Whether any game is open.
 pub fn any_running() -> bool {
     !RUNNING.lock().unwrap().is_empty()
@@ -111,6 +116,11 @@ fn version_json(id: &str) -> PathBuf {
     root().join("versions").join(id).join(format!("{id}.json"))
 }
 
+/// Whether a version's file is here and whole. One cut short (the PC went off while it was written) is fetched again.
+fn whole_version(id: &str) -> bool {
+    read_json::<Value>(&version_json(id)).is_some_and(|v| v.get("mainClass").is_some_and(Value::is_string))
+}
+
 fn version_jar(id: &str) -> PathBuf {
     root().join("versions").join(id).join(format!("{id}.jar"))
 }
@@ -132,6 +142,10 @@ pub fn game_dir(id: &str) -> Result<PathBuf, String> {
 
 pub(crate) fn progress(app: &AppHandle, id: &str, stage: &str, done: usize, total: usize) {
     let _ = app.emit("progress", json!({ "id": id, "stage": stage, "done": done, "total": total }));
+}
+
+pub(crate) fn is_busy(id: &str) -> bool {
+    BUSY.lock().unwrap().iter().any(|x| x == id)
 }
 
 pub(crate) fn is_running(id: &str) -> bool {
@@ -217,6 +231,12 @@ pub struct VersionList {
     versions: Vec<VersionEntry>,
 }
 
+impl VersionList {
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.versions.iter().any(|v| v.id == id)
+    }
+}
+
 #[tauri::command]
 pub async fn get_versions() -> Result<VersionList, String> {
     let m = manifest().await?;
@@ -232,7 +252,8 @@ fn version_key(s: &str) -> Vec<u64> {
     s.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse().unwrap_or(0)).collect()
 }
 
-/// NeoForge numbers its builds after the Minecraft version: 1.21.1 -> 21.1.x, 1.21 -> 21.0.x.
+/// NeoForge numbers its builds after the Minecraft version: 1.21.1 -> 21.1.x, 1.21 -> 21.0.x, 26.1 -> 26.1.0.x and
+/// 26.1.1 -> 26.1.1.x.
 fn neoforge_prefix(mc: &str) -> String {
     match mc.strip_prefix("1.") {
         Some(rest) => {
@@ -242,6 +263,7 @@ fn neoforge_prefix(mc: &str) -> String {
             }
             format!("{}.{}.", p[0], p[1])
         }
+        None if mc.split('.').count() == 2 => format!("{mc}.0."),
         None => format!("{mc}."),
     }
 }
@@ -258,7 +280,7 @@ pub async fn get_loader_versions(loader: String, mc_version: String) -> Result<V
             };
             let v: Vec<Value> = net::get_json(&url).await?;
             // Already newest first, with stable builds marked by the loader itself.
-            return Ok(v.iter().filter_map(|x| x.pointer("/loader/version").and_then(Value::as_str).map(String::from)).collect());
+            return Ok(finished_first(v.iter().filter_map(|x| x.pointer("/loader/version").and_then(Value::as_str).map(String::from)).collect()));
         }
         "forge" => {
             let v: Value = net::get_json("https://files.minecraftforge.net/net/minecraftforge/forge/maven-metadata.json").await?;
@@ -276,7 +298,15 @@ pub async fn get_loader_versions(loader: String, mc_version: String) -> Result<V
         _ => Vec::new(),
     };
     list.sort_by(|a, b| version_key(b).cmp(&version_key(a)));
-    Ok(list)
+    Ok(finished_first(list))
+}
+
+/// The first build in the list is the one a new version gets, so test builds go after the finished ones.
+fn finished_first(list: Vec<String>) -> Vec<String> {
+    let test = |v: &String| ["alpha", "beta", "-rc", "-pre", "snapshot"].iter().any(|t| v.to_ascii_lowercase().contains(t));
+    let (tests, mut out): (Vec<String>, Vec<String>) = list.into_iter().partition(test);
+    out.extend(tests);
+    out
 }
 
 // ---------------------------------------------------------------- instances
@@ -330,6 +360,17 @@ pub(crate) fn save_instance(inst: &Instance) -> Result<(), String> {
     write_json(&instance_dir(&inst.id)?.join("instance.json"), inst)
 }
 
+/// Changes something about an instance as it is now. Starting a game takes a while, and saving a copy read before it
+/// would undo a new name or memory given meanwhile.
+pub(crate) fn change_instance(id: &str, change: impl FnOnce(&mut Instance)) -> Result<Instance, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let mut inst = load_instance(id)?;
+    change(&mut inst);
+    save_instance(&inst)?;
+    Ok(inst)
+}
+
 #[tauri::command]
 pub fn list_instances() -> Vec<InstanceView> {
     #[cfg(debug_assertions)]
@@ -363,12 +404,12 @@ fn free_name(version: &str, taken: &[String]) -> String {
 /// Gives it another name; an empty one goes back to its version.
 #[tauri::command(async)]
 pub fn rename_instance(instance: String, name: String) -> Result<(), String> {
-    let mut inst = load_instance(&instance)?;
-    inst.name = match name.trim() {
-        "" => free_name(&inst.version, &list_instances().iter().filter(|v| v.inst.id != instance).map(|v| v.inst.name.clone()).collect::<Vec<_>>()),
+    let version = load_instance(&instance)?.version;
+    let name = match name.trim() {
+        "" => free_name(&version, &list_instances().iter().filter(|v| v.inst.id != instance).map(|v| v.inst.name.clone()).collect::<Vec<_>>()),
         n => n.chars().take(48).collect(),
     };
-    save_instance(&inst)
+    change_instance(&instance, |inst| inst.name = name).map(|_| ())
 }
 
 #[tauri::command]
@@ -384,7 +425,9 @@ pub fn create_instance(name: String, version: String, loader: String, loader_ver
     };
     let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let slug: String = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(40).collect();
-    let slug = if slug.is_empty() { "instance".to_string() } else { slug };
+    // Windows keeps a few names for itself: no folder can be called "con" or "aux".
+    let kept = ["con", "prn", "aux", "nul"].contains(&slug.as_str()) || (slug.len() == 4 && (slug.starts_with("com") || slug.starts_with("lpt")) && slug.ends_with(|c: char| c.is_ascii_digit()));
+    let slug = if slug.is_empty() || kept { format!("instance-{slug}").trim_end_matches('-').to_string() } else { slug };
     let mut id = slug.clone();
     let mut n = 2;
     while root().join("instances").join(&id).exists() {
@@ -438,6 +481,23 @@ async fn vanilla_json(id: &str) -> Result<Value, String> {
     read_json(&job.path).ok_or_else(|| format!("The file for Minecraft {id} couldn't be read."))
 }
 
+async fn changed_since(id: &str) -> bool {
+    if net::away() {
+        return false;
+    }
+    let Ok(m) = manifest().await else { return false };
+    let Some(entry) = m.versions.iter().find(|v| v.id == id && !v.sha1.is_empty()) else { return false };
+    std::fs::read(version_json(id)).is_ok_and(|b| !net::sha1_hex(&b).eq_ignore_ascii_case(&entry.sha1))
+}
+
+/// The Java a version asks for, when its file is here already.
+pub(crate) fn wanted_java(mc: &str) -> Option<u64> {
+    read_json::<Value>(&version_json(mc))?.pointer("/javaVersion/majorVersion")?.as_u64()
+}
+
+/// Left in an instance whose game crashed: the next Play looks inside every game file, not only at its size.
+const LOOK_CLOSER: &str = ".check-files";
+
 /// A profile and the versions it builds on (a Fabric profile on its Minecraft version, and so on), top first.
 async fn version_chain(top: &str) -> Result<Vec<Value>, String> {
     let mut chain = Vec::new();
@@ -448,6 +508,8 @@ async fn version_chain(top: &str) -> Result<Vec<Value>, String> {
         }
         safe_name(&id)?;
         let v = match read_json::<Value>(&version_json(&id)) {
+            // Mojang sometimes mends a version's file after its release.
+            Some(v) if v.get("inheritsFrom").is_none() && changed_since(&id).await => vanilla_json(&id).await.unwrap_or(v),
             Some(v) => v,
             None => vanilla_json(&id).await?,
         };
@@ -871,13 +933,22 @@ async fn prepare(app: &AppHandle, id: &str, top: &str) -> Result<Prepared, Strin
 
     // Java: Mojang's own build for this version, unless Settings names one.
     let java_path = store::load_settings().java_path.trim().to_string();
-    let java_major = merged.pointer("/javaVersion/majorVersion").and_then(Value::as_u64).unwrap_or(8);
-    let component = java_path
+    let mut java_major = merged.pointer("/javaVersion/majorVersion").and_then(Value::as_u64).unwrap_or(8);
+    let mut component = java_path
         .is_empty()
         .then(|| merged.pointer("/javaVersion/component").and_then(Value::as_str).unwrap_or("jre-legacy").to_string());
+    // The client on 1.20 to 1.20.4 needs a newer Java than those versions ask for: Mojang's Java 21.
+    if component.is_some() && java_major < 21 && crate::presets::wants_java21(&load_instance(id)?, &game_dir(id)?) {
+        component = Some("java-runtime-delta".to_string());
+        java_major = 21;
+    }
     let java = match &component {
         Some(c) => java_jobs(c, &mut jobs).await?,
-        None => PathBuf::from(java_path),
+        None => {
+            let own = PathBuf::from(java_path);
+            java_major = crate::platform::java_version(&own).unwrap_or(java_major);
+            own
+        }
     };
 
     // The game itself.
@@ -899,6 +970,13 @@ async fn prepare(app: &AppHandle, id: &str, top: &str) -> Result<Prepared, Strin
     }
 
     let (app2, id2) = (app.clone(), id.to_string());
+    let closer = instance_dir(id)?.join(LOOK_CLOSER);
+    if closer.exists() {
+        progress(app, id, "Looking for damaged files", 0, 0);
+        let all = jobs.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || net::drop_damaged(&all)).await;
+        let _ = std::fs::remove_file(&closer);
+    }
     net::download_all(jobs, move |done, total| progress(&app2, &id2, "Downloading game files", done, total)).await?;
     #[cfg(unix)]
     if let Some(c) = &component {
@@ -926,13 +1004,18 @@ async fn prepare(app: &AppHandle, id: &str, top: &str) -> Result<Prepared, Strin
 
     // The game jar under the profile's own name, as Mojang's launcher keeps it (Forge relies on that name).
     let main_jar = version_jar(top);
-    if top != jar_id && !main_jar.exists() {
+    let length = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    if top != jar_id && (!main_jar.exists() || length(&main_jar) != length(&version_jar(&jar_id))) {
         if let Some(dir) = main_jar.parent() {
             std::fs::create_dir_all(dir).map_err(e)?;
         }
-        if std::fs::hard_link(version_jar(&jar_id), &main_jar).is_err() {
-            std::fs::copy(version_jar(&jar_id), &main_jar).map_err(e)?;
+        // Under another name until it's whole.
+        let part = main_jar.with_extension("jar.part");
+        let _ = std::fs::remove_file(&part);
+        if std::fs::hard_link(version_jar(&jar_id), &part).is_err() {
+            std::fs::copy(version_jar(&jar_id), &part).map_err(e)?;
         }
+        std::fs::rename(&part, &main_jar).map_err(e)?;
     }
     if let Some(missing) = libs.iter().find(|l| !l.path.exists()) {
         return Err(format!("A game file is missing ({}). Press Play again to repair it.", missing.key));
@@ -950,7 +1033,7 @@ async fn loader_profile(inst: &Instance) -> Result<String, String> {
     } else {
         (format!("quilt-loader-{lv}-{mc}"), format!("https://meta.quiltmc.org/v3/versions/loader/{mc}/{lv}/profile/json"))
     };
-    if version_json(&id).exists() {
+    if whole_version(&id) {
         return Ok(id);
     }
     let v: Value = net::get_json(&url).await?;
@@ -980,6 +1063,39 @@ async fn missing_generated(id: &str) -> Result<bool, String> {
     Ok(libraries(&merged)?.iter().any(|l| l.job.is_none() && !l.path.exists()))
 }
 
+/// An old Forge installer holds Forge itself and the version file to start it with: both go where the game looks.
+fn old_forge(jar: &Path, root: &Path) -> Result<String, String> {
+    let profile: Value = serde_json::from_slice(&zip_entry(jar, "install_profile.json")?).map_err(e)?;
+    let (Some(mut info), Some(install)) = (profile.get("versionInfo").cloned(), profile.get("install")) else {
+        return Err("This Forge version's installer isn't one the launcher can read. Pick a newer Forge version.".into());
+    };
+    let id = opt(&info, "id").ok_or("The installer has no version id.")?;
+    safe_name(&id)?;
+    let rel = maven_path(&text(install, "path")).ok_or("The installer doesn't say where Forge goes.")?;
+    let forge = root.join("libraries").join(safe_rel(&rel)?);
+    let bytes = zip_entry(jar, &text(install, "filePath"))?;
+    std::fs::create_dir_all(forge.parent().ok_or("The installer doesn't say where Forge goes.")?).map_err(e)?;
+    std::fs::write(&forge, bytes).map_err(e)?;
+
+    let own = lib_key(&text(install, "path"));
+    for lib in info.get_mut("libraries").and_then(Value::as_array_mut).into_iter().flatten() {
+        let mine = lib.get("name").and_then(Value::as_str).is_some_and(|n| lib_key(n) == own);
+        let Some(o) = lib.as_object_mut() else { continue };
+        if mine {
+            // Made here, like the files newer installers make: nothing to download.
+            o.insert("downloads".into(), json!({ "artifact": { "path": rel, "url": "" } }));
+        } else if o.get("url").and_then(Value::as_str).is_some_and(|u| u.contains("files.minecraftforge.net")) {
+            // Forge's files have moved since.
+            o.insert("url".into(), json!("https://maven.minecraftforge.net/"));
+        }
+    }
+    if let Some(o) = info.as_object_mut() {
+        o.entry("inheritsFrom").or_insert_with(|| json!(text(install, "minecraft")));
+    }
+    write_json(&root.join("versions").join(&id).join(format!("{id}.json")), &info)?;
+    Ok(id)
+}
+
 /// Forge and NeoForge patch the game with their own installer, run headless into the launcher's folder.
 async fn forge_install(app: &AppHandle, inst: &Instance, java: &Path) -> Result<String, String> {
     let v = safe_name(&inst.loader_version)?.to_string();
@@ -996,10 +1112,14 @@ async fn forge_install(app: &AppHandle, inst: &Instance, java: &Path) -> Result<
         progress(app, &inst.id, "Downloading the installer", 0, 0);
         net::fetch(&Job { url, path: jar.clone(), sha1: Some(want), size: None }).await?;
     }
+    // Forge's installers from before 2018 can't run without a window: what they'd do is done here instead.
+    if inst.loader == "forge" && zip_entry(&jar, "version.json").is_err() {
+        return old_forge(&jar, &root());
+    }
     let profile: Value = serde_json::from_slice(&zip_entry(&jar, "version.json")?).map_err(e)?;
     let id = opt(&profile, "id").ok_or("The installer has no version id.")?;
     safe_name(&id)?;
-    if version_json(&id).exists() && !missing_generated(&id).await? {
+    if whole_version(&id) && !missing_generated(&id).await? {
         return Ok(id);
     }
 
@@ -1012,9 +1132,10 @@ async fn forge_install(app: &AppHandle, inst: &Instance, java: &Path) -> Result<
     let (java, target) = (java.to_path_buf(), root());
     let output = tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(&java);
+        crate::platform::plain_env(&mut cmd);
         cmd.arg("-Djava.awt.headless=true").arg("-jar").arg(&jar).arg("--installClient").arg(&target).current_dir(&target);
         no_window(&mut cmd);
-        cmd.output()
+        run_for(cmd, std::time::Duration::from_secs(15 * 60))
     })
     .await
     .map_err(e)?
@@ -1029,11 +1150,17 @@ async fn forge_install(app: &AppHandle, inst: &Instance, java: &Path) -> Result<
 }
 
 async fn install(app: &AppHandle, inst: &mut Instance) -> Result<Prepared, String> {
-    let _one_at_a_time = INSTALL.lock().await;
+    let _one_at_a_time = match INSTALL.try_lock() {
+        Ok(now) => now,
+        Err(_) => {
+            progress(app, &inst.id, "Waiting for another version's download", 0, 0);
+            INSTALL.lock().await
+        }
+    };
     let profile = match inst.loader.as_str() {
         "fabric" | "quilt" => loader_profile(inst).await?,
         "forge" | "neoforge" => {
-            let installed = safe_name(&inst.profile).is_ok() && version_json(&inst.profile).exists() && !missing_generated(&inst.profile).await?;
+            let installed = safe_name(&inst.profile).is_ok() && whole_version(&inst.profile) && !missing_generated(&inst.profile).await?;
             if installed {
                 inst.profile.clone()
             } else {
@@ -1046,8 +1173,7 @@ async fn install(app: &AppHandle, inst: &mut Instance) -> Result<Prepared, Strin
     };
     let ready = prepare(app, &inst.id, &profile).await?;
     if inst.profile != profile {
-        inst.profile = profile;
-        save_instance(inst)?;
+        *inst = change_instance(&inst.id, |i| i.profile = profile)?;
     }
     Ok(ready)
 }
@@ -1071,7 +1197,7 @@ pub async fn install_instance(app: AppHandle, id: String) -> Result<(), String> 
 pub fn stop_instance(id: String) -> Result<(), String> {
     let pid = RUNNING.lock().unwrap().iter().find(|(x, _)| x == &id).map(|(_, pid)| *pid).ok_or("That version isn't running.")?;
     let dev = load_instance(&id).map(|i| i.dev).unwrap_or_default();
-    STOPPED.lock().unwrap().push(id);
+    STOPPED.lock().unwrap().push(id.clone());
     // The development copy can run the client project, whose game runs under Gradle, outside this process tree.
     #[cfg(debug_assertions)]
     let game = !dev.is_empty() && kill_dev_game(&dev);
@@ -1083,17 +1209,52 @@ pub fn stop_instance(id: String) -> Result<(), String> {
     if crate::platform::kill(pid) || game {
         Ok(())
     } else {
+        // It's still open, so if it crashes later, that is a crash.
+        STOPPED.lock().unwrap().retain(|x| x != &id);
         Err("The game couldn't be closed.".into())
     }
 }
 
 /// Plays an instance; `quick` starts it straight into a world or onto a server.
+/// Runs a program and gives what it said, or stops it when it takes longer than this.
+fn run_for(mut cmd: std::process::Command, most: std::time::Duration) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
+    let read = |pipe: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut b);
+        }
+        b
+    });
+    let a = read(out.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let b = read(err.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let from = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if from.elapsed() > most {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "it took too long and was stopped. Press Play to try again"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
+    Ok(std::process::Output { status, stdout: a.join().unwrap_or_default(), stderr: b.join().unwrap_or_default() })
+}
+
 #[tauri::command]
 pub async fn launch_instance(app: AppHandle, id: String, quick: Option<crate::play::Quick>) -> Result<(), String> {
     if is_running(&id) {
         return Err("It's already running.".into());
     }
     let _busy = Busy::take(&id)?;
+    if crate::mods::is_updating(&id) {
+        return Err("Its modpack is being updated. Press Play again when that's done.".into());
+    }
     let result = launch(&app, &id, quick.unwrap_or_default()).await;
     if result.is_err() {
         progress(&app, &id, "Stopped", 0, 0);
@@ -1103,6 +1264,31 @@ pub async fn launch_instance(app: AppHandle, id: String, quick: Option<crate::pl
 
 /// Between the entries of Java's classpath: ";" on Windows, ":" on macOS and Linux.
 const CLASSPATH_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
+/// Java options as someone types them: spaces between them, and quotes round one that has a space inside
+/// (-Dfolder="C:\My files").
+fn split_args(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut now, mut quoted, mut any) = (String::new(), false, false);
+    for c in line.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            any = true;
+        } else if c.is_whitespace() && !quoted {
+            if any {
+                out.push(std::mem::take(&mut now));
+                any = false;
+            }
+        } else {
+            now.push(c);
+            any = true;
+        }
+    }
+    if any {
+        out.push(now);
+    }
+    out
+}
 
 /// The Java command for a prepared profile: JVM options, the main class and the game's own arguments.
 fn command(p: &Prepared, account: &crate::auth::Account, settings: &store::Settings, game: &Path) -> Result<(Vec<String>, String, Vec<String>), String> {
@@ -1132,7 +1318,9 @@ fn command(p: &Prepared, account: &crate::auth::Account, settings: &store::Setti
 
     let mem = settings.memory_mb.clamp(1024, 65536);
     let mut jvm = vec![format!("-Xmx{mem}M"), format!("-Xms{}M", (mem / 2).max(512))];
-    if settings.tuned_gc {
+    let own = split_args(&settings.jvm_args);
+    // Java won't start with two garbage collectors, so a player's own choice replaces the launcher's.
+    if settings.tuned_gc && !own.iter().any(|a| a.starts_with("-XX:+Use") && a.ends_with("GC")) {
         jvm.extend(TUNED_GC.iter().map(|s| s.to_string()));
     }
     let template = if p.merged.pointer("/arguments/jvm").is_some() {
@@ -1141,7 +1329,7 @@ fn command(p: &Prepared, account: &crate::auth::Account, settings: &store::Setti
         vec!["-Djava.library.path=${natives_directory}".into(), "-cp".into(), "${classpath}".into()]
     };
     jvm.extend(template.iter().map(|a| fill(a, &vars)));
-    jvm.extend(settings.jvm_args.split_whitespace().map(String::from));
+    jvm.extend(own);
     if let Some(arg) = &p.log_arg {
         jvm.push(arg.clone());
     }
@@ -1170,9 +1358,6 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
         return Err("You're offline, so servers can't be joined. Press Play for your own worlds.".into());
     }
     let mut settings = store::load_settings();
-    if inst.memory_mb > 0 {
-        settings.memory_mb = inst.memory_mb;
-    }
     // The client mod's Presets tab and friends list sign in to the cosmetics service with the launcher's token.
     {
         let account = account.clone();
@@ -1193,12 +1378,19 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
             err
         }
     })?;
+    // Memory given to it while it was getting ready counts too.
+    if let Ok(now) = load_instance(id) {
+        inst = now;
+    }
+    if inst.memory_mb > 0 {
+        settings.memory_mb = inst.memory_mb;
+    }
     progress(app, id, "Starting Minecraft", 0, 0);
     console::note(app, id, &format!("Starting Minecraft {} with Java {}", p.top, p.java_major));
 
     let game = game_dir(id)?;
     std::fs::create_dir_all(game.join("logs")).map_err(e)?;
-    crate::presets::ensure_client(app, &inst, &game, settings.client_everywhere).await;
+    crate::presets::ensure_client(app, &inst, &game, settings.client_everywhere, p.java_major).await;
     // Anything the mods need that isn't installed, so the game doesn't stop at "Incompatible mods found".
     if !offline && (inst.loader == "fabric" || inst.loader == "quilt") {
         progress(app, id, "Checking what the mods need", 0, 0);
@@ -1230,12 +1422,14 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
         }
     }
 
-    // A modded classpath can pass Windows' 32,767-character command limit; Java 9+ reads it from a file instead.
+    // A modded classpath can pass Windows' 32,767-character command limit; Java 9+ reads it from a file instead. Java
+    // reads that file in the system's own text format, not UTF-8, so on Windows it's written in that: with UTF-8 a user
+    // name like Zoë sent Java to folders that don't exist.
     if p.java_major >= 9 {
         if let Some(i) = jvm.iter().position(|a| a == "-cp" || a == "-classpath") {
             if let Some(cp) = jvm.get(i + 1).cloned() {
                 let file = instance_dir(id)?.join("classpath.txt");
-                std::fs::write(&file, format!("-cp \"{}\"\n", cp.replace('\\', "/"))).map_err(e)?;
+                std::fs::write(&file, crate::platform::system_text(&format!("-cp \"{}\"\n", cp.replace('\\', "/")))).map_err(e)?;
                 jvm.splice(i..=i + 1, [format!("@{}", file.display())]);
             }
         }
@@ -1246,6 +1440,7 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
     // On a computer with two graphics chips: Windows' own per-app choice, set to the fast one for this Java.
     crate::gpu::prefer(&p.java, settings.fast_gpu);
     let mut cmd = std::process::Command::new(&p.java);
+    crate::platform::plain_env(&mut cmd);
     cmd.args(&jvm)
         .arg(&main_class)
         .args(&game_args)
@@ -1259,22 +1454,96 @@ async fn launch(app: &AppHandle, id: &str, quick: crate::play::Quick) -> Result<
     if offline {
         let _ = app.emit("offline", json!({ "id": id, "name": account.name }));
     }
-    watch(app, id, inst, child, settings.minimize_on_launch)
+    watch(app, id, child, settings.minimize_on_launch, &account.uuid)
+}
+
+/// A running game as it's kept on disk, so a launcher that was closed or updated meanwhile finds it again.
+#[derive(Serialize, Deserialize, Clone)]
+struct Kept {
+    id: String,
+    pid: u32,
+    /// Which process it was (process numbers are used again).
+    mark: String,
+    started: u64,
+    /// The account it plays as.
+    uuid: String,
+}
+
+fn kept_file() -> PathBuf {
+    root().join("running.json")
+}
+
+fn change_kept(change: impl FnOnce(&mut Vec<Kept>)) {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let mut all: Vec<Kept> = read_json(&kept_file()).unwrap_or_default();
+    change(&mut all);
+    let _ = write_json(&kept_file(), &all);
+}
+
+/// Games that were open when the launcher closed: the ones still open are followed again, and the time of the ones that
+/// ended meanwhile is added.
+pub fn resume(app: &AppHandle) {
+    let all: Vec<Kept> = read_json(&kept_file()).unwrap_or_default();
+    for k in all {
+        let Ok(inst) = load_instance(&k.id) else {
+            change_kept(|all| all.retain(|x| x.id != k.id));
+            continue;
+        };
+        let end = crate::platform::process_mark(k.pid).filter(|m| *m == k.mark).and_then(|_| crate::platform::process_end(k.pid, &k.mark));
+        let Some(end) = end else {
+            // Its log was last written when it closed.
+            let log = game_dir(&k.id).map(|g| g.join("logs").join("latest.log"));
+            let last = log.ok().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+            let _ = change_instance(&k.id, |i| i.play_seconds += last.saturating_sub(k.started));
+            change_kept(|all| all.retain(|x| x.id != k.id));
+            continue;
+        };
+        RUNNING.lock().unwrap().push((k.id.clone(), k.pid));
+        crate::discord::playing(&k.id, &inst);
+        crate::friends::online(&k.id, &inst, &k.uuid);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let code = end();
+            ended(&app, &k.id, now().saturating_sub(k.started), code, "Minecraft", false);
+        });
+    }
+}
+
+/// What a closed game says about how it ended. On a Mac or Linux a game the system killed has no code of its own, only
+/// the signal, which a terminal shows as 128 and up.
+fn exit_code(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return Some(128 + signal);
+    }
+    status.code()
 }
 
 /// Marks a started game as running, then waits for it on a thread and reports when it closes.
-fn watch(app: &AppHandle, id: &str, mut inst: Instance, mut child: std::process::Child, minimize: bool) -> Result<(), String> {
-    inst.last_played = now();
-    save_instance(&inst)?;
-    RUNNING.lock().unwrap().push((id.to_string(), child.id()));
+fn watch(app: &AppHandle, id: &str, mut child: std::process::Child, minimize: bool, uuid: &str) -> Result<(), String> {
+    let began = now();
+    let inst = change_instance(id, |i| i.last_played = began)?;
+    let pid = child.id();
+    RUNNING.lock().unwrap().push((id.to_string(), pid));
+    // The dev client's process is Gradle, which doesn't outlive the launcher in any useful way.
+    if inst.dev.is_empty() {
+        if let Some(mark) = crate::platform::process_mark(pid) {
+            change_kept(|all| {
+                all.retain(|x| x.id != id);
+                all.push(Kept { id: id.into(), pid, mark, started: began, uuid: uuid.into() });
+            });
+        }
+    }
     let _ = app.emit("game", json!({ "id": id, "running": true }));
     progress(app, id, "Playing", 0, 0);
     crate::discord::playing(id, &inst);
-    crate::friends::online(&inst);
+    crate::friends::online(id, &inst, uuid);
     // Into the tray when that's switched on; otherwise down to the taskbar.
+    let mut lowered = false;
     if !crate::tray::game_started(app) && minimize {
         if let Some(w) = app.get_webview_window("main") {
-            let _ = w.minimize();
+            lowered = !w.is_minimized().unwrap_or(false) && w.minimize().is_ok();
         }
     }
 
@@ -1282,35 +1551,44 @@ fn watch(app: &AppHandle, id: &str, mut inst: Instance, mut child: std::process:
     let what = if inst.dev.is_empty() { "Minecraft" } else { "The dev client" };
     std::thread::spawn(move || {
         let started = Instant::now();
-        let code = child.wait().ok().and_then(|s| s.code());
-        RUNNING.lock().unwrap().retain(|(x, _)| x != &id2);
-        let forced = {
-            let mut stopped = STOPPED.lock().unwrap();
-            let was = stopped.contains(&id2);
-            stopped.retain(|x| x != &id2);
-            was
-        };
-        if let Ok(mut inst) = load_instance(&id2) {
-            inst.play_seconds += started.elapsed().as_secs();
-            let _ = save_instance(&inst);
-        }
-        let note = match (code, forced) {
-            (_, true) => "Force closed".to_string(),
-            (Some(c), false) if c != 0 => format!("{what} stopped with code {c}: the lines above say why"),
-            _ => format!("{what} closed"),
-        };
-        console::note(&app2, &id2, &note);
-        crate::discord::stopped(&id2);
-        if RUNNING.lock().unwrap().is_empty() {
-            crate::friends::offline();
-        }
-        let _ = app2.emit("game", json!({ "id": id2, "running": false, "code": code, "forced": forced }));
-        crate::tray::game_ended(&app2);
-        if let Some(w) = app2.get_webview_window("main") {
-            let _ = w.unminimize();
-        }
+        let code = child.wait().ok().and_then(exit_code);
+        ended(&app2, &id2, started.elapsed().as_secs(), code, what, lowered);
     });
     Ok(())
+}
+
+/// A game closed: its time is added, and the window, Discord and friends hear of it. `lowered`: the launcher put its own
+/// window down when the game started, so it comes back up (one the player put down stays down).
+fn ended(app: &AppHandle, id: &str, seconds: u64, code: Option<i32>, what: &str, lowered: bool) {
+    RUNNING.lock().unwrap().retain(|(x, _)| x != id);
+    change_kept(|all| all.retain(|x| x.id != id));
+    let forced = {
+        let mut stopped = STOPPED.lock().unwrap();
+        let was = stopped.iter().any(|x| x == id);
+        stopped.retain(|x| x != id);
+        was
+    };
+    let _ = change_instance(id, |i| i.play_seconds += seconds);
+    if !forced && code.is_some_and(|c| c != 0) {
+        if let Ok(dir) = instance_dir(id) {
+            let _ = std::fs::write(dir.join(LOOK_CLOSER), b"");
+        }
+    }
+    let note = match (code, forced) {
+        (_, true) => "Force closed".to_string(),
+        (Some(c), false) if c != 0 => format!("{what} stopped with code {c}: the lines above say why"),
+        _ => format!("{what} closed"),
+    };
+    console::note(app, id, &note);
+    crate::discord::stopped(id);
+    crate::friends::stopped(id);
+    let _ = app.emit("game", json!({ "id": id, "running": false, "code": code, "forced": forced }));
+    crate::tray::game_ended(app);
+    if lowered {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.unminimize();
+        }
+    }
 }
 
 // ---------------------------------------------------------------- the dev client
@@ -1402,7 +1680,7 @@ fn launch_dev(app: &AppHandle, id: &str, inst: Instance) -> Result<(), String> {
     let mut child = cmd.spawn().map_err(|err| format!("Gradle didn't start: {err}"))?;
     console::pipe(app, id, &mut child, log);
     // Stays up while testing, so the console can be watched next to the game.
-    watch(app, id, inst, child, false)
+    watch(app, id, child, false, "")
 }
 
 #[cfg(debug_assertions)]
@@ -1421,6 +1699,65 @@ fn kill_dev_game(project: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn finished_builds_come_first() {
+        let list = ["21.4.9-beta", "21.4.8", "21.4.7-beta", "21.4.6"].map(String::from).to_vec();
+        assert_eq!(super::finished_first(list), ["21.4.8", "21.4.6", "21.4.9-beta", "21.4.7-beta"]);
+    }
+
+    #[test]
+    fn unpacks_an_old_forge_installer() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ah-old-forge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("installer.jar");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&jar).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("forge-universal.jar", opts).unwrap();
+        zip.write_all(b"forge").unwrap();
+        zip.start_file("install_profile.json", opts).unwrap();
+        zip.write_all(br#"{"install":{"path":"net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10","filePath":"forge-universal.jar","minecraft":"1.7.10"},
+            "versionInfo":{"id":"1.7.10-Forge10.13.4.1614-1.7.10","mainClass":"net.minecraft.launchwrapper.Launch","libraries":[
+            {"name":"net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10","url":"http://files.minecraftforge.net/maven/"},
+            {"name":"org.scala-lang:scala-library:2.11.1","url":"http://files.minecraftforge.net/maven/"},{"name":"lzma:lzma:0.0.1"}]}}"#).unwrap();
+        zip.finish().unwrap();
+        let id = super::old_forge(&jar, &dir).unwrap();
+        let v: super::Value = super::read_json(&dir.join("versions").join(&id).join(format!("{id}.json"))).unwrap();
+        let there = dir.join("libraries/net/minecraftforge/forge/1.7.10-10.13.4.1614-1.7.10/forge-1.7.10-10.13.4.1614-1.7.10.jar").is_file();
+        let libs = super::libraries(&v).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(there);
+        assert_eq!(v["inheritsFrom"], "1.7.10");
+        assert!(libs[0].job.is_none());
+        assert_eq!(libs[1].job.as_ref().unwrap().url, "https://maven.minecraftforge.net/org/scala-lang/scala-library/2.11.1/scala-library-2.11.1.jar");
+        assert!(libs[2].job.is_some());
+    }
+
+    #[test]
+    fn java_options_keep_their_spaces() {
+        assert_eq!(super::split_args(r#"-Xss2M  -Dfolder="C:\My files\x" "-Da=b c""#), ["-Xss2M", r"-Dfolder=C:\My files\x", "-Da=b c"]);
+        assert!(super::split_args("  ").is_empty());
+    }
+
+    #[test]
+    fn follows_a_process_that_is_not_its_own() {
+        // Something that takes a moment, on every system.
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("ping").args(["-n", "3", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap()
+        } else {
+            std::process::Command::new("sleep").arg("2").spawn().unwrap()
+        };
+        let mark = crate::platform::process_mark(child.id()).unwrap();
+        assert_eq!(crate::platform::process_mark(child.id()), Some(mark.clone()));
+        let end = crate::platform::process_end(child.id(), &mark).unwrap();
+        let pid = child.id();
+        let reaper = std::thread::spawn(move || child.wait().unwrap());
+        let code = end();
+        reaper.join().unwrap();
+        assert!(code.is_none() || code == Some(0));
+        assert_ne!(crate::platform::process_mark(pid), Some(mark));
+    }
+
     use super::*;
 
     #[test]
@@ -1511,7 +1848,5 @@ pub fn memory_advice(instance: String) -> Result<Value, String> {
 /// Sets this instance's own memory (0 goes back to the Settings amount).
 #[tauri::command(async)]
 pub fn set_instance_memory(instance: String, memory_mb: u32) -> Result<(), String> {
-    let mut inst = load_instance(&instance)?;
-    inst.memory_mb = if memory_mb == 0 { 0 } else { memory_mb.clamp(1024, 65536) };
-    save_instance(&inst)
+    change_instance(&instance, |inst| inst.memory_mb = if memory_mb == 0 { 0 } else { memory_mb.clamp(1024, 65536) }).map(|_| ())
 }

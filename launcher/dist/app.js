@@ -67,7 +67,8 @@ const state = {
   mods: {
     instance: "", source: "modrinth", kind: "mod", query: "", hits: [], total: 0, loading: false, error: "", installed: [], installing: new Set(),
     // Installed: which files have a newer version (file -> version), for which instance, and what is being updated.
-    filter: "all", updates: new Map(), updatesFor: "", checking: false, checkError: "", updating: new Set(),
+    // unchecked: names of the files Modrinth doesn't know.
+    filter: "all", updates: new Map(), unchecked: [], updatesFor: "", checking: false, checkError: "", updating: new Set(),
     // Browse: how results are ordered and which Modrinth category they're from.
     sort: "", category: "",
   },
@@ -117,9 +118,18 @@ function toast(message, tone, action) {
   const el = h("div", { class: tone ? `toast ${tone}` : "toast", role: tone === "bad" ? "alert" : "status" }, h("span", {}, message));
   if (action) el.append(h("button", { class: "btn-text", onclick: () => { el.remove(); action.run(); } }, action.label));
   homeToasts().append(el);
-  const life = tone === "bad" ? 7000 : 4200;
-  setTimeout(() => el.classList.add("out"), life);
-  setTimeout(() => el.remove(), life + 400);
+  // It waits while you point at it or are on its button.
+  const life = action ? 9000 : tone === "bad" ? 7000 : 4200;
+  let timer = 0;
+  const go = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (el.matches(":hover") || el.contains(document.activeElement)) return go();
+      el.classList.add("out");
+      timer = setTimeout(() => el.remove(), 400);
+    }, life);
+  };
+  go();
 }
 
 // Everything outside an open modal dialog is inert, so a toast left in the page body
@@ -154,8 +164,10 @@ function homeToasts() {
 
 function fail(err) {
   const message = String(err);
-  if (/Settings/.test(message)) toast(message, "bad", { label: "Settings", run: () => show("settings") });
-  else if (/account/i.test(message)) toast(message, "bad", { label: "Accounts", run: () => openAcctMenu() });
+  // Where the button goes is under an open window, so that closes first.
+  const goTo = (run) => () => { for (const d of [...modals].reverse()) d.close(); run(); };
+  if (/Settings/.test(message)) toast(message, "bad", { label: "Settings", run: goTo(() => show("settings")) });
+  else if (/account/i.test(message)) toast(message, "bad", { label: "Accounts", run: goTo(() => openAcctMenu()) });
   else toast(message, "bad");
 }
 
@@ -200,6 +212,7 @@ function rest() {
   you.rest = document.hidden || minimised || state.instances.some((i) => i.running);
   youRun();
   snowGo();
+  fireGo();
 }
 document.addEventListener("visibilitychange", rest);
 {
@@ -351,7 +364,7 @@ function renderPlay() {
         h("div", { class: "slots" },
           inst.running
             ? slot("close", "Force close", () => forceClose(inst))
-            : slot("cube", "Mods", () => { state.mods.instance = inst.id; show("mods"); }),
+            : slot("cube", "Mods", () => { modsFor(inst.id); show("mods"); }),
           slot("terminal", "Console", () => openConsole(inst.id)),
           slot("sliders", "Options", () => openInstance(inst.id, "options")),
           slot("hanger", "Wardrobe", () => show("wardrobe")),
@@ -367,7 +380,7 @@ function renderPlay() {
 /** The little list under the Play button's arrow: pick which version the page is about. */
 function pickMenu(inst) {
   return h("div", { class: "drop pick-menu", id: "pick-menu", role: "menu", "aria-label": "Version to play", hidden: dropped?.menu !== "#pick-menu", "data-nodrag": true },
-    ...byLastPlayed().map((i) => h("button", { type: "button", role: "menuitemradio", "aria-checked": String(i === inst), onclick: () => { closeDrop(true); select(i.id); } },
+    ...byLastPlayed().map((i) => h("button", { type: "button", role: "menuitemradio", "aria-checked": String(i === inst), onclick: () => { closeDrop(); select(i.id); $("#pick")?.focus(); } },
       h("strong", {}, i.name), h("small", {}, typeLine(i)))));
 }
 
@@ -404,45 +417,98 @@ function coverOf(inst) {
   return art ? `img/mc/${art}-card.webp` : own ? shotUrl(own) : "";
 }
 
-// ---------------------------------------------------------------- the Christmas theme
+// ---------------------------------------------------------------- the Christmas and New Year themes
 
-// Only colours and the sky change: the main buttons turn red, snow falls and Play stands in front of a winter picture.
+// Only colours and the sky change. New Year: black and gold, with Minecraft's fireworks all over Play. Christmas: the main buttons turn red, snow falls and Play stands in front of a winter picture.
 // Kept in Settings (theme), so the client mod hears of it too; the copy in localStorage paints it before they load.
 const XMAS_ART = "img/christmas/home.webp", XMAS_SPOT = "50% 50%";
 const isXmas = () => document.documentElement.dataset.theme === "christmas";
-document.documentElement.dataset.theme = remember("theme") === "christmas" ? "christmas" : "";
+const isNewYear = () => document.documentElement.dataset.theme === "newyear";
+const themeOf = (t) => (t === "christmas" || t === "newyear" ? t : "");
+
+/** The season of a theme that has ended, such as "christmas-2026", or "" from the time it comes round until it's over.
+ * Christmas is over as soon as this version starts and has no switch in Settings any more. New Year ends on 10 January. */
+function endedSeason(theme, now = new Date()) {
+  const year = now.getFullYear(), month = now.getMonth(), day = now.getDate();
+  if (theme === "christmas") return "christmas-2026";
+  if (theme === "newyear") return month === 11 || (month === 0 && day < 10) ? "" : `newyear-${year}`;
+  return "";
+}
+
+// New Year's end is handled once, so someone who switches it on again afterwards keeps it. Christmas always goes, as
+// nobody could switch it off.
+const themeOver = (theme) => { const s = endedSeason(theme); return !!s && (theme === "christmas" || remember(`${theme}-ended`) !== s); };
+document.documentElement.dataset.theme = themeOver(themeOf(remember("theme"))) ? "" : themeOf(remember("theme"));
+
+/** Goes back to the usual look when the theme's season is over, in the game too (the settings file tells it). */
+async function endThemes() {
+  if (!state.settings) return;
+  const on = themeOf(state.settings.theme), over = themeOver(on);
+  for (const t of ["christmas", "newyear"]) { const s = endedSeason(t); if (s) remember(`${t}-ended`, s); }
+  if (!over) return;
+  await setTheme("");
+  setTimeout(sayThemeOver, 3500, on);
+}
+
+/** Said once the intro and the New Year question are off the screen, or nobody could read it. Not said to someone who
+ * has picked another theme by then. */
+function sayThemeOver(theme) {
+  if (wl.on || document.body.classList.contains("booting") || document.querySelector("dialog[open]")) return void setTimeout(sayThemeOver, 1000, theme);
+  if (themeOf(state.settings.theme)) return;
+  toast(`The ${theme === "christmas" ? "Christmas" : "New Year"} theme has ended, so the launcher and the game are back to their usual look.`);
+}
+
+/** After a saved setup comes back: its theme goes on, unless that season is already over. */
+function themeCameBack() {
+  const t = themeOf(state.settings?.theme);
+  if (endedSeason(t)) setTheme("");
+  else applyTheme(t);
+}
 
 function applyTheme(t) {
-  const xmas = t === "christmas";
-  document.documentElement.dataset.theme = xmas ? "christmas" : "";
-  remember("theme", xmas ? "christmas" : "none");
-  letItSnow(xmas);
+  const theme = themeOf(t);
+  document.documentElement.dataset.theme = theme;
+  remember("theme", theme || "none");
+  letItSnow(theme === "christmas");
+  lightFireworks(theme === "newyear");
   if (state.instances) showArt(current());
 }
 
 async function setTheme(t) {
   if (!state.settings) return;
   state.settings.theme = t;
-  $("#s-xmas").checked = t === "christmas";
+  $("#s-newyear").checked = t === "newyear";
+  if (t === "newyear") remember("newyear-yes", "2027");
   applyTheme(t);
+  newYearRow();
   await invoke("save_settings", { settings: state.settings }).catch(fail);
 }
 
-// The update that brought it asks once, after the welcome and any other window, whether to switch. Not after the season.
+/** Offers the New Year theme at the first start after the update, once the welcome and any other window are gone, until
+ * the season ends. Answered, it isn't asked again; closed with Escape, it comes back at the next start. */
 function askTheme() {
-  if (remember("theme-ask") === "christmas-2026" || Date.now() > Date.UTC(2027, 0, 7) || isXmas() || !state.settings) return;
+  if (remember("theme-ask") === "newyear-2027-after-christmas" || Date.now() >= +new Date(2027, 0, 10) || isNewYear() || !state.settings) return;
   if (wl.on || document.querySelector("dialog[open]")) return void setTimeout(askTheme, 2000);
-  remember("theme-ask", "christmas-2026");
-  const d = $("#dlg-theme");
+  const d = $("#dlg-newyear");
   d.returnValue = "";
   d.showModal();
-  d.addEventListener("close", () => { if (d.returnValue === "yes") setTheme("christmas"); }, { once: true });
+  d.addEventListener("close", () => {
+    if (d.returnValue) remember("theme-ask", "newyear-2027-after-christmas");
+    if (d.returnValue === "yes") setTheme("newyear");
+  }, { once: true });
+}
+
+/** The New Year switch in Settings is only there for someone who said yes to the theme, so they can go back. */
+function newYearRow() {
+  $("#row-newyear").hidden = !isNewYear() && (remember("newyear-yes") !== "2027" || !!endedSeason("newyear"));
 }
 
 /** The picture behind the Play page. A version without one stands under the stars; with no versions yet it's the newest
- * update. The Christmas theme puts its winter picture there instead. */
+ * update. The Christmas theme puts its winter picture there instead, the New Year one leaves the sky for its
+ * fireworks. */
 function showArt(inst) {
   if (isXmas()) return setArt(XMAS_ART, XMAS_SPOT);
+  if (isNewYear()) return setArt("");
   const art = inst ? artOf(inst.version) : Object.keys(ART).pop(), own = inst && pictures.get(inst.id);
   if (inst?.picture) setArt(ownPicture(inst));
   else if (art) setArt(`img/mc/${art}.webp`, ART[art]);
@@ -486,14 +552,18 @@ function renderTiles() {
 
 async function play(id, quick) {
   const inst = state.instances.find((i) => i.id === id);
-  if (!inst || inst.running) return;
+  if (!inst) return;
+  if (inst.running) {
+    if (quick) toast(`${inst.name} is running already. Join from inside the game, or close it first.`);
+    return;
+  }
   if (state.busy.has(id)) {
     // Its files are still coming in the background: start as soon as they're in.
     if (state.prefetching.has(id)) {
       state.playAfter = { id, quick };
       toast("Starting as soon as the game files are in.");
       renderPlay();
-    }
+    } else if (quick) toast(`${inst.name} is still getting ready. Try again when it's done.`);
     return;
   }
   // The mods are read the way the loader will read them: what would stop the game comes up here, with a fix.
@@ -539,6 +609,18 @@ async function removeInstance(inst) {
   }
   await refresh();
 }
+
+// Close from the tray menu: the same question as here.
+listen("ask-stop", ({ payload }) => {
+  const inst = state.instances.find((i) => i.id === payload);
+  if (inst) forceClose(inst);
+});
+
+// The window's cross while a version downloads.
+listen("ask-close", async () => {
+  if (document.querySelector("#dlg-confirm[open]")) return;
+  invoke("close_answer", { close: await ask("Close while a version is downloading?", "The download stops. It goes on from there the next time you press Play.", "Close") });
+});
 
 async function forceClose(inst) {
   const yes = await ask(`Force close ${inst.name}?`, "Minecraft stops straight away, so anything since its last autosave is lost. Quitting from the game's own menu is safer.", "Force close");
@@ -652,8 +734,28 @@ function openNew() {
   show("versions");
 }
 
+/** Minecraft's list again after half an hour, so a version that comes out while the launcher is open shows up. */
+async function freshVersions() {
+  if (Date.now() - (state.versionsAt || 0) < 30 * 60_000) return;
+  state.versionsAt = Date.now();
+  const fresh = await invoke("get_versions").catch(() => null);
+  if (!fresh || fresh.versions.length === state.versions.versions.length) return;
+  state.versions = fresh;
+  state.versionLines = null;
+  if (state.view !== "versions" || $("#all-versions").hidden) return;
+  // The list is made anew where it was scrolled to.
+  const at = [];
+  for (let el = $("#new-versions"); el; el = el.parentElement) if (el.scrollTop) at.push([el, el.scrollTop]);
+  renderVersions();
+  for (const [el, y] of at) el.scrollTop = y;
+}
+
 async function loadVersions() {
-  if (state.versions) return renderVersions();
+  if (state.versions) {
+    renderVersions();
+    return freshVersions();
+  }
+  state.versionsAt = Date.now();
   const box = $("#new-versions");
   box.replaceChildren(waitLine("Getting Minecraft's versions"));
   try {
@@ -681,7 +783,7 @@ function renderVersions() {
   }
   const lines = releaseLines().filter((l) => !q || l.list.some((v) => v.id.includes(q) || (UPDATES[dropOf(v.id)]?.[0] || "").toLowerCase().includes(q)));
   // A search for one exact version opens on that one; otherwise on the one its picture is of, or the line's newest.
-  const pick = (l) => l.list.find((v) => v.id === q) || l.list.find((v) => v.id === artOf(v.id)) || l.list[0];
+  const pick = (l) => l.list.find((v) => v.id === q) || (q && l.list.find((v) => UPDATES[v.id]?.[0].toLowerCase().includes(q))) || l.list.find((v) => v.id === artOf(v.id)) || l.list[0];
   const note = (l, v) => [month(v.releaseTime), l.list.length > 1 ? `${l.list.length} versions` : ""].filter(Boolean).join(" · ");
   const pictured = lines.filter((l) => artOf(pick(l).id)), plain = lines.filter((l) => !pictured.includes(l));
   box.replaceChildren(...[
@@ -760,6 +862,7 @@ async function findTypes() {
 
 function makeType(loader) {
   draft.loader = loader;
+  if (draft.picks.size && $("#dlg-make").open) toast("The mods you picked are unticked: mods are made for one version and one type.");
   draft.picks.clear(); // mods are made for one version and one type
   drawTypes();
   findMakeMods();
@@ -790,7 +893,18 @@ function drawMakeCover() {
       mine ? h("button", { class: "btn btn-sm", type: "button", onclick: () => { draft.picture = null; drawMakeCover(); } }, "Take it off") : null));
 }
 
-/** Asks for a picture file. Answers with it as a JPEG no wider than a big screen, or null. */
+/** Whether any part of a picture is see-through, read from a small copy of it. */
+function seeThrough(picture) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  g.drawImage(picture, 0, 0, 64, 64);
+  const px = g.getImageData(0, 0, 64, 64).data;
+  for (let i = 3; i < px.length; i += 4) if (px[i] < 250) return true;
+  return false;
+}
+
+/** Asks for a picture file. Answers with it no wider than a big screen (a JPEG, or a WebP when parts are see-through), or null. */
 function pickPicture() {
   return new Promise((done) => {
     const input = $("#picture-file");
@@ -808,7 +922,7 @@ function pickPicture() {
         c.height = Math.max(1, Math.round(bmp.height * k));
         c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
         bmp.close();
-        const src = c.toDataURL("image/jpeg", 0.88);
+        const src = c.toDataURL(seeThrough(c) ? "image/webp" : "image/jpeg", 0.88);
         done({ src, data: src.slice(src.indexOf(",") + 1) });
       } catch {
         toast("That picture couldn't be opened. Try a PNG or a JPG.", "bad");
@@ -919,7 +1033,8 @@ async function addPicks(inst, picks) {
       missed.push(`${hit.title}: ${err}`);
     }
   }
-  await invoke("fix_dependencies", { instance: inst.id }).catch(() => null);
+  const fixed = await invoke("fix_dependencies", { instance: inst.id }).catch(() => null);
+  if (fixed?.unknown?.length) missed.push(`${fixed.unknown.join(", ")}: another mod needs it, and it isn't on Modrinth for this version.`);
   state.busy.delete(inst.id);
   renderPlay();
   renderTiles();
@@ -1009,8 +1124,8 @@ async function search(reset) {
   if (reset) {
     m.hits = [];
     m.total = 0;
-    m.error = "";
   }
+  m.error = "";
   if (blocked()) return renderResults();
   const inst = modsInstance();
   const pack = m.kind === "modpack";
@@ -1042,14 +1157,33 @@ function renderResults() {
   more.hidden = true;
   const stop = blocked();
   if (stop) return box.replaceChildren(stop);
-  if (m.error) return box.replaceChildren(empty(m.error, "Try again", () => search(true)));
+  if (m.error && !m.hits.length) return box.replaceChildren(empty(m.error, "Try again", () => search(true)));
   if (!m.hits.length) {
     return box.replaceChildren(...(m.loading ? Array.from({ length: 6 }, () => h("div", { class: "skeleton" })) : [empty("Nothing found. Try another search.")]));
   }
-  box.replaceChildren(...m.hits.map(hitRow));
+  // Rows that didn't change stay as they are, so pictures don't flash and the keyboard keeps its place.
+  const before = new Map([...box.children].filter((el) => el.hit).map((el) => [el.hit, el]));
+  const held = document.activeElement?.closest?.("#mods-results > .hit");
+  const at = held ? [held.dataset.key, [...held.querySelectorAll("button")].indexOf(document.activeElement)] : null;
+  const rows = m.hits.map((hit) => {
+    const key = `${hit.source}:${hit.id}`;
+    const sig = JSON.stringify([m.kind, m.instance, m.installing.has(key), m.installed.some((x) => x.source === hit.source && x.project === hit.id), hit]);
+    if (before.has(sig)) return before.get(sig);
+    const el = hitRow(hit);
+    el.hit = sig;
+    el.dataset.key = key;
+    return el;
+  });
+  if (rows.length !== box.children.length || rows.some((el, i) => box.children[i] !== el)) {
+    box.replaceChildren(...rows);
+    if (at) {
+      const buttons = rows.find((el) => el.dataset.key === at[0])?.querySelectorAll("button:not([disabled])") || [];
+      (buttons[at[1]] || buttons[0])?.focus({ preventScroll: true });
+    }
+  }
   more.hidden = m.hits.length >= m.total;
   more.disabled = m.loading;
-  more.textContent = m.loading ? "Loading" : "Load more";
+  more.textContent = m.loading ? "Loading" : m.error ? "Couldn't load more. Try again" : "Load more";
 }
 
 function hitRow(hit) {
@@ -1136,13 +1270,22 @@ function safeHtml(html) {
 
 // Enough Markdown for mod pages: headings, lists, quotes, code, tables, rules, links, images, emphasis. HTML in the
 // text is left for safeHtml() to clean.
-function markdown(src) {
+function markdown(src, refs = new Map()) {
+  // "[name]: https://..." lines give the addresses for [words][name].
+  src = src.replace(/^ {0,3}\[([^\]\n]+)\]:\s*<?(\S+?)>?(?:\s+"[^"]*")?\s*$/gm, (_, name, url) => { refs.set(name.toLowerCase(), url); return ""; });
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const address = (s) => s.replace(/"/g, "%22").replace(/</g, "%3C");
   const inline = (s) => {
     const codes = [];
     s = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(esc(c)) - 1}\u0000`);
+    // A backslash before a sign means the sign itself.
+    s = s.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, (_, c) => `\u0001${c.charCodeAt(0)}\u0001`);
     s = s
+      .replace(/<(https:\/\/[^\s>]+)>/g, (_, url) => `<a href="${address(url)}">${esc(url)}</a>`)
+      .replace(/(!?)\[([^\]]+)\]\[([^\]]*)\]/g, (all, bang, words, name) => {
+        const url = refs.get((name || words).toLowerCase());
+        return url ? (bang ? `<img alt="${esc(words)}" src="${address(url)}">` : `<a href="${address(url)}">${words}</a>`) : all;
+      })
       .replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_, alt, url) => `<img alt="${esc(alt)}" src="${address(url)}">`)
       .replace(/\[([^\]]+)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g, (_, words, url) => `<a href="${address(url)}">${words}</a>`)
       .replace(/\*\*([^*]+)\*\*|__([^_]+)__/g, (_, a, b) => `<strong>${a ?? b}</strong>`)
@@ -1150,7 +1293,7 @@ function markdown(src) {
       .replace(/(^|[\s(>])_([^_\n]+)_(?=$|[\s).,;:!?<])/g, "$1<em>$2</em>")
       .replace(/~~([^~]+)~~/g, "<del>$1</del>")
       .replace(/(^|[\s(])(https:\/\/[^\s<)"]*[^\s<)".,;:!?'])/g, '$1<a href="$2">$2</a>');
-    return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+    return s.replace(/\u0001(\d+)\u0001/g, (_, c) => esc(String.fromCharCode(Number(c)))).replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
   };
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const listItem = /^\s*([-*+]|\d+[.)])\s+/;
@@ -1173,17 +1316,33 @@ function markdown(src) {
     if (/^\s*>/.test(line)) {
       const inner = [];
       for (; i < lines.length && /^\s*>/.test(lines[i]); i++) inner.push(lines[i].replace(/^\s*>\s?/, ""));
-      html += `<blockquote>${markdown(inner.join("\n"))}</blockquote>`;
+      html += `<blockquote>${markdown(inner.join("\n"), refs)}</blockquote>`;
       continue;
     }
     if (listItem.test(line)) {
       const ordered = /^\s*\d/.test(line);
-      const items = [];
-      for (; i < lines.length && (listItem.test(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
-        if (listItem.test(lines[i])) items.push(lines[i].replace(listItem, ""));
-        else items[items.length - 1] += ` ${lines[i].trim()}`;
+      const indent = (l) => /^\s*/.exec(l)[0].replace(/\t/g, "    ").length;
+      const at = indent(line);
+      const items = []; // each point's own lines; what's further in belongs to it
+      for (; i < lines.length; i++) {
+        const l = lines[i], next = lines[i + 1] || "";
+        if (!l.trim()) {
+          if (!next.trim() || !(indent(next) > at + 1 || (listItem.test(next) && indent(next) >= at))) break;
+          items[items.length - 1].push("");
+        } else if (listItem.test(l) && indent(l) <= at + 1) {
+          if (indent(l) < at || /^\s*\d/.test(l) !== ordered) break;
+          items.push([l.replace(listItem, "")]);
+        } else if (indent(l) > at + 1 || !blockStart(l)) items[items.length - 1].push(l);
+        else break;
       }
-      html += `<${ordered ? "ol" : "ul"}>${items.map((x) => `<li>${inline(x)}</li>`).join("")}</${ordered ? "ol" : "ul"}>`;
+      const point = ([first, ...rest]) => {
+        const cut = rest.findIndex((l) => !l.trim() || blockStart(l));
+        const own = cut < 0 ? rest : rest.slice(0, cut);
+        const inner = cut < 0 ? [] : rest.slice(cut);
+        const off = Math.min(...inner.filter((l) => l.trim()).map(indent));
+        return `<li>${inline([first, ...own.map((l) => l.trim())].join(" "))}${inner.some((l) => l.trim()) ? markdown(inner.map((l) => l.replace(/\t/g, "    ").slice(off)).join("\n"), refs) : ""}</li>`;
+      };
+      html += `<${ordered ? "ol" : "ul"}>${items.map(point).join("")}</${ordered ? "ol" : "ul"}>`;
       continue;
     }
     if (/^\s*\|/.test(line) && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || "")) {
@@ -1209,7 +1368,10 @@ function markdown(src) {
 
 const SIDE = { required: "Needed", optional: "Optional", unsupported: "Not needed" };
 
+let projectTurn = 0; // only the page asked for last is drawn
+
 async function openProject(hit) {
+  const turn = ++projectTurn;
   const dialog = $("#dlg-mod");
   const page = $("#mod-page");
   $("#mod-lightbox").hidden = true;
@@ -1219,9 +1381,10 @@ async function openProject(hit) {
   try {
     d = await invoke("project_details", { source: hit.source, id: hit.id });
   } catch (err) {
-    page.replaceChildren(h("div", { class: "mod-loading" }, empty(String(err), "Close", () => dialog.close())));
+    if (turn === projectTurn) page.replaceChildren(h("div", { class: "mod-loading" }, empty(String(err), "Close", () => dialog.close())));
     return;
   }
+  if (turn !== projectTurn) return;
   const m = state.mods;
   const key = `${hit.source}:${hit.id}`;
   const pack = m.kind === "modpack";
@@ -1232,7 +1395,7 @@ async function openProject(hit) {
         ev.currentTarget.disabled = true;
         ev.currentTarget.textContent = "Installing";
         await (pack ? installPack(hit) : installHit(hit));
-        if ($("#dlg-mod").open) openProject(hit);
+        if ($("#dlg-mod").open && turn === projectTurn) openProject(hit);
       } }, icon("download"), busy ? "Installing" : pack ? "Add as a version" : `Install to ${modsInstance()?.name || "your version"}`);
   const stats = [
     h("span", { title: `${d.downloads.toLocaleString()} downloads` }, icon("download"), `${compact.format(d.downloads)} downloads`),
@@ -1284,13 +1447,15 @@ async function installHit(hit) {
   m.installing.add(key);
   renderResults();
   try {
-    const files = await invoke("install_mod", { instance: inst.id, source: hit.source, project: hit.id, kind: m.kind, title: hit.title, icon: hit.icon });
+    const { files, missed } = await invoke("install_mod", { instance: inst.id, source: hit.source, project: hit.id, kind: m.kind, title: hit.title, icon: hit.icon });
     // What the mod itself says it needs, beyond what Modrinth lists.
-    const more = await invoke("fix_dependencies", { instance: inst.id }).catch(() => null);
+    const more = m.kind === "mod" ? await invoke("fix_dependencies", { instance: inst.id }).catch(() => null) : null;
     if (more?.added?.length) files.push(...more.added);
     const extra = files.length - 1;
     toast(extra > 0 ? `Installed ${hit.title} and ${extra} mod${extra === 1 ? "" : "s"} it needs.` : `Installed ${hit.title}.`, "good");
     if (more?.unknown?.length) toast(`Your mods also need ${more.unknown.join(", ")}, which isn't on Modrinth. Add it yourself, or the game may not start.`, "bad");
+    // Fabric and Quilt were just looked over by fix_dependencies; for the others this is all that's known.
+    else if (missed.length && !["fabric", "quilt"].includes(inst.loader)) toast(`${hit.title} also needs ${missed.join(", ")}, which couldn't be added for ${inst.version}. The game may not start without it.`, "bad");
     await loadInstalled();
     renderInstalled();
   } catch (err) {
@@ -1323,10 +1488,23 @@ async function installPack(hit) {
   renderResults();
 }
 
+/** Points the Mods page at a version; what was known about another one's files goes. */
+function modsFor(id) {
+  if (state.mods.instance === id) return;
+  Object.assign(state.mods, { instance: id, installed: [], updates: new Map(), unchecked: [], updatesFor: "" });
+}
+
 async function loadInstalled() {
   const inst = modsInstance();
   const list = inst ? await invoke("list_mods", { instance: inst.id }).catch(() => []) : [];
-  if (modsInstance() === inst) state.mods.installed = list;
+  if (modsInstance()?.id === inst?.id) state.mods.installed = list;
+}
+
+/** Files Modrinth doesn't know can't be checked, so they aren't called up to date. */
+function uncheckedNote(names) {
+  if (!names.length) return "";
+  return names.length === 1 ? `Up to date, except ${names[0]}: it isn't on Modrinth, so check it yourself.`
+    : `Up to date, except ${names.length} files that aren't on Modrinth. Check those yourself.`;
 }
 
 function instBar() {
@@ -1347,7 +1525,8 @@ function instBar() {
     : m.checkError && checked ? "Couldn't check for updates just now."
     : !checked ? ""
     : ups.length ? `${ups.length} ${ups.length === 1 ? "update" : "updates"} for ${inst.version}`
-    : "Everything is up to date.";
+    : uncheckedNote(m.unchecked) || "Everything is up to date.";
+  $("#inst-status").title = checked && m.unchecked.length ? `Not on Modrinth: ${m.unchecked.join(", ")}` : "";
   const button = $("#inst-check");
   const busy = m.updating.size > 0;
   if (ups.length) {
@@ -1428,20 +1607,24 @@ async function checkModUpdates(manual) {
   m.checkError = "";
   instBar();
   try {
-    const list = await invoke("check_updates", { instance: inst.id });
+    const { updates: list, unchecked } = await invoke("check_updates", { instance: inst.id });
     if (m.instance === inst.id) {
       m.updates = new Map(list.map((u) => [u.file, u]));
+      m.unchecked = unchecked;
       await loadInstalled();
-      if (manual && !list.length) toast("Everything is up to date.");
+      if (manual && !list.length) toast(uncheckedNote(unchecked) || "Everything is up to date.");
+      else if (manual && !m.installed.some((x) => x.kind === m.kind && m.updates.has(x.file))) toast(`Nothing newer here, but there ${list.length === 1 ? "is 1 update" : `are ${list.length} updates`} under Mods, Resource packs or Shaders.`);
     }
   } catch (err) {
-    m.checkError = String(err);
+    if (m.instance === inst.id) m.checkError = String(err);
     if (manual) fail(err);
   } finally {
     m.checking = false;
     if (m.instance === inst.id) m.updatesFor = inst.id;
   }
   renderInstalled();
+  // Another version was picked while this one was checked: it gets its own check now.
+  if (m.instance !== inst.id && m.updatesFor !== m.instance && m.kind !== "modpack" && state.view === "mods") checkModUpdates(false);
 }
 
 async function updateMods(files) {
@@ -1464,8 +1647,16 @@ async function updateMods(files) {
 }
 
 async function toggleMod(x) {
+  const { instance, updates } = state.mods;
   try {
-    await invoke("toggle_mod", { instance: state.mods.instance, kind: x.kind, file: x.file });
+    await invoke("toggle_mod", { instance, kind: x.kind, file: x.file });
+    // A switched-off file has ".disabled" on its name; what's known about its update goes with it.
+    const u = updates.get(x.file);
+    if (u) {
+      const file = x.file.endsWith(".disabled") ? x.file.slice(0, -9) : `${x.file}.disabled`;
+      updates.delete(x.file);
+      updates.set(file, { ...u, file });
+    }
   } catch (err) {
     fail(err);
   }
@@ -1474,9 +1665,11 @@ async function toggleMod(x) {
 }
 
 async function removeMod(x) {
-  if (!(await ask(`Remove ${x.title}?`, "The file is deleted from this version. You can install it again any time.", "Remove"))) return;
+  if (!(await ask(`Remove ${x.title}?`, `The file goes to the ${BIN}. You can install it again any time.`, "Remove"))) return;
   try {
     await invoke("remove_mod", { instance: state.mods.instance, kind: x.kind, file: x.file });
+    state.mods.updates.delete(x.file);
+    state.mods.unchecked = state.mods.unchecked.filter((n) => n !== x.title && n !== x.file);
     toast(`Removed ${x.title}.`);
   } catch (err) {
     fail(err);
@@ -1525,7 +1718,7 @@ const bell = { mods: [] }; // mods a moved version was waiting for that are out 
 
 function news() {
   const list = [];
-  if (update.ready) list.push({ title: `Launcher ${update.ready.version} is ready`, note: "It takes a few seconds, then the launcher opens again.", act: "Update", run: installUpdate });
+  if (update.ready) list.push({ title: `Launcher ${plainVersion(update.ready.version)} is ready`, note: "It takes a few seconds, then the launcher opens again.", act: "Update", run: installUpdate });
   for (const p of fr.data?.incoming || []) {
     list.push({ title: `${p.name || "A player"} wants to be friends`, note: "You'll see when each other is playing.", act: "Accept", stay: true, run: async () => { if (!(await friendDo("friend_add", { name: p.uuid }))) toast($("#fr-error").textContent, "bad"); } });
   }
@@ -1539,6 +1732,7 @@ function news() {
       list.push({ title: `${i.leaderName || "A friend"} invited you to a party`, note: [i.label, i.server].filter(Boolean).join(" · ") || "Play together", act: "See it", run: openParty });
     }
   }
+  if (newYearGift()) list.push({ title: "Happy New Year", note: `${amountOf(newYearGift().amount)} Stardust for you, today only.`, act: "Claim", run: openNewYear });
   if (sd.data && !sd.data.daily.claimed) {
     const { amounts, day } = sd.data.daily, gift = giftOn(sd.data, day);
     list.push({ title: gift ? `${gift.name} are ready` : `${amounts[day - 1]} Stardust is ready`, note: "Today's reward.", act: "Claim", run: openStardust });
@@ -1589,16 +1783,24 @@ function otherAccount() {
   loadFace();
   loadStardust();
   loadWardrobe();
-  loadFriends(true);
+  // The party was the other account's; this one's is asked for once its friends are known.
+  stopCountdown();
+  Object.assign(party, { data: null, error: "" });
+  redrawParty();
+  loadFriends(true).finally(loadParty);
 }
 
 /** The selected account's face, cut from its skin, for the account button. Quietly skipped when offline. */
 async function loadFace() {
-  if (!state.accounts.some((a) => a.selected)) return;
+  const who = signedInAs();
+  if (!who) return;
   try {
     const p = await invoke("get_profile");
-    state.face = p.skin ? await faceOf(p.skin) : "";
+    const face = p.skin ? await faceOf(p.skin) : "";
+    if (signedInAs() !== who) return;
+    state.face = face;
     renderWho();
+    renderAcctMenu();
   } catch {
     // no face: the initial stays
   }
@@ -1606,13 +1808,22 @@ async function loadFace() {
 
 async function addAccount() {
   let code;
+  const dialog = $("#dlg-login");
+  if (dialog.open) return;
+  dialog.classList.remove("is-error");
+  $("#login-code").textContent = "";
+  $("#login-state").textContent = "Getting your code from Microsoft";
+  $("#login-open").disabled = true;
+  dialog.showModal();
   try {
     code = await invoke("login_start");
   } catch (err) {
+    if (!dialog.open) return;
+    dialog.close();
     return fail(err);
   }
-  const dialog = $("#dlg-login");
-  dialog.classList.remove("is-error");
+  if (!dialog.open) return; // closed before the code came
+  $("#login-open").disabled = false;
   $("#login-code").textContent = code.user_code;
   $("#login-state").textContent = "Waiting for you to sign in";
   $("#login-open").onclick = async () => {
@@ -1623,7 +1834,7 @@ async function addAccount() {
     }
     invoke("open_url", { url: code.verification_uri }).catch(fail);
   };
-  dialog.showModal();
+  $("#login-open").focus();
   try {
     state.accounts = await invoke("login_poll", { deviceCode: code.device_code, interval: code.interval, expiresIn: code.expires_in });
     dialog.close();
@@ -1649,14 +1860,15 @@ function renderWho() {
 
 // ---------------------------------------------------------------- settings
 
-let saveTimer;
+let saveTimer = 0;
 
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
   // The slider stops 2 GB short of this computer's memory, so the system always keeps some.
   if (state.ram) {
-    $("#s-mem").max = String(Math.min(32768, Math.max(2048, Math.floor((state.ram - 2048) / 512) * 512)));
+    // An amount above that, set on a bigger PC, is shown as it is.
+    $("#s-mem").max = String(Math.max(s.memory_mb, Math.min(32768, Math.max(2048, Math.floor((state.ram - 2048) / 512) * 512))));
     $("#s-mem-ram").textContent = ` This PC has ${Math.round(state.ram / 1024)} GB.`;
   }
   $("#s-mem").value = s.memory_mb;
@@ -1670,7 +1882,8 @@ function renderSettings() {
   $("#s-prefetch").checked = s.prefetch;
   $("#s-discord").checked = s.discord_status;
   $("#s-friends").checked = s.friends_presence;
-  $("#s-xmas").checked = s.theme === "christmas";
+  $("#s-newyear").checked = s.theme === "newyear";
+  newYearRow();
   $("#s-console").checked = remember("console") !== "off";
   $("#s-intro").checked = remember("intro") !== "off";
   $("#s-still").checked = remember("still") !== "on";
@@ -1705,24 +1918,31 @@ function saveSettings() {
     java_path: $("#s-java").value.trim(),
     jvm_args: $("#s-jvm").value.trim(),
     keep_setup: $("#s-keep").checked,
-    theme: $("#s-xmas").checked ? "christmas" : "",
+    theme: $("#s-newyear").checked ? "newyear" : "",
   });
-  if ((s.theme === "christmas") !== isXmas()) applyTheme(s.theme);
+  if (themeOf(s.theme) !== document.documentElement.dataset.theme) applyTheme(s.theme);
   memLabel();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try {
-      await invoke("save_settings", { settings: s });
-      if (s.keep_setup) keepSoon();
-      else await invoke("keep_forget").then(renderKeep);
-      const saved = $("#saved");
-      saved.textContent = "Saved";
-      clearTimeout(saved.timer);
-      saved.timer = setTimeout(() => (saved.textContent = ""), 1600);
-    } catch (err) {
-      fail(err);
-    }
-  }, 400);
+  saveTimer = setTimeout(saveNow, 400);
+}
+
+/** Writes changed settings straight away: when the typing pauses, and when the window loses focus or closes. */
+async function saveNow() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  const s = state.settings;
+  try {
+    await invoke("save_settings", { settings: s });
+    if (s.keep_setup) keepSoon();
+    else await invoke("keep_forget").then(renderKeep);
+    const saved = $("#saved");
+    saved.textContent = "Saved";
+    clearTimeout(saved.timer);
+    saved.timer = setTimeout(() => (saved.textContent = ""), 1600);
+  } catch (err) {
+    fail(err);
+  }
 }
 
 // ---------------------------------------------------------------- jump back in
@@ -1733,6 +1953,8 @@ const jump = { id: "", data: null, pings: new Map() };
 /** Straight into a world needs Minecraft 1.20 or newer (Quick Play); servers work on any version. */
 function quickWorlds(version) {
   if (/^[a-z]/i.test(version)) return false;
+  const w = /^(\d\d)w(\d\d)/.exec(version); // came with snapshot 23w14a
+  if (w) return Number(w[1]) * 100 + Number(w[2]) >= 2314;
   const m = /^1\.(\d+)/.exec(version);
   return !m || Number(m[1]) >= 20;
 }
@@ -1744,9 +1966,11 @@ function loadJump(force) {
     jump.data = null;
     return renderJump();
   }
-  if (!force && jump.id === inst.id) return renderJump();
+  // How many are on a server is asked again after a minute.
+  if (!force && jump.id === inst.id && Date.now() - (jump.at || 0) < 60_000) return renderJump();
+  if (!force && jump.id !== inst.id) jump.data = null;
   const id = (jump.id = inst.id);
-  if (!force) jump.data = null;
+  jump.at = Date.now();
   renderJump();
   invoke("recents", { instance: id }).then((data) => {
     if (jump.id !== id) return;
@@ -1794,34 +2018,35 @@ function renderJump() {
 
 // ---------------------------------------------------------------- friends
 
-const fr = { data: null, error: "", at: 0, busy: false, who: "" };
+const fr = { data: null, error: "", at: 0, busy: false, who: "", turn: 0 }; // turn: an answer from before a newer change is dropped
 // The open conversation and who wrote to you (the messages section below).
-const talk = { data: null, with: "", msgs: [], more: false, loading: false, older: "", error: "", timer: 0, reporting: false, seen: {} };
+const talk = { data: null, with: "", msgs: [], more: false, loading: false, older: "", error: "", timer: 0, reporting: false, seen: {}, drafts: {} };
 const signedInAs = () => state.accounts?.find((a) => a.selected)?.uuid || "";
 
 async function loadFriends(force) {
   const who = signedInAs();
   if (!who) {
-    Object.assign(fr, { data: null, error: "", who: "" });
+    Object.assign(fr, { data: null, error: "", who: "", busy: false, turn: fr.turn + 1 });
     return renderFriends();
   }
   if (fr.who !== who) {
-    Object.assign(fr, { data: null, error: "", at: 0, who });
+    Object.assign(fr, { data: null, error: "", at: 0, who, busy: false });
     if (talk.with) closeTalk();
-    Object.assign(talk, { data: null, seen: {} });
+    Object.assign(talk, { data: null, seen: {}, drafts: {} });
   }
   if (fr.busy || (!force && Date.now() - fr.at < 30_000)) return renderFriends();
   fr.busy = true;
+  const turn = ++fr.turn;
   renderFriends();
   try {
     // Who wrote to you comes with the list; if only that fails, the counts wait for the next time.
     const [data, chats] = await Promise.all([invoke("friends_get"), invoke("chat_get").catch(() => null)]);
-    if (fr.who === who) {
-      Object.assign(fr, { data, error: "" });
-      if (chats) gotChats(chats);
-    }
+    if (fr.turn !== turn) return;
+    Object.assign(fr, { data, error: "" });
+    if (chats) gotChats(chats);
   } catch (err) {
-    if (fr.who === who) fr.error = String(err);
+    if (fr.turn !== turn) return;
+    fr.error = String(err);
   }
   fr.busy = false;
   fr.at = Date.now();
@@ -1834,11 +2059,19 @@ async function loadFriends(force) {
 }
 
 /** "Fabric 1.21.11", the way friends' versions are written. */
+/** The launcher's own version as people read it: 1.0.0 is "1", 1.2.0 is "1.2". */
+const plainVersion = (v) => String(v || "").replace(/(\.0)+$/, "");
 const versionLabel = (i) => `${i.loader === "vanilla" ? "Minecraft" : LOADER[i.loader]} ${i.version}`;
 
-function joinFriend(f) {
-  const inst = state.instances.find((i) => !i.dev && versionLabel(i) === f.version && !i.running) || current();
-  if (!inst) return openNew();
+async function joinFriend(f) {
+  const mine = state.instances.filter((i) => !i.dev), number = String(f.version || "").split(" ").at(-1);
+  let inst = mine.find((i) => versionLabel(i) === f.version && !i.running) || mine.find((i) => versionLabel(i) === f.version) || mine.find((i) => i.version === number);
+  if (!inst) {
+    inst = current();
+    if (!inst) return openNew();
+    // Many servers let several versions in, so it's still worth a try, but not without saying so.
+    if (!(await ask(`Join with ${inst.name}?`, `${f.name || "Your friend"} plays on ${f.version || "a version the launcher doesn't know"}, and you don't have that one. The server may not let ${inst.name} in.`, "Join anyway"))) return;
+  }
   if (inst.running) return toast(`${inst.name} is already running.`);
   play(inst.id, { server: f.server });
 }
@@ -1867,7 +2100,25 @@ function openFriends() {
   loadFriends(true);
 }
 
-function renderFriendsDialog() {
+/** Draws a part of the page again and puts the keyboard back where it was in it: the same field, or the same button on the same row. */
+function keepPlace(box, draw) {
+  const at = document.activeElement;
+  if (!box || !at || at === box || !box.contains(at)) return draw();
+  const row = (el) => el.closest(".fr-line")?.querySelector("strong")?.textContent;
+  const name = (el) => el.dataset.talk || el.getAttribute("aria-label") || el.textContent;
+  const id = at.id, was = [row(at), name(at)];
+  const caret = at.matches("input:not([type=checkbox]):not([type=radio])") ? [at.selectionStart, at.selectionEnd] : null;
+  const out = draw();
+  if (at.isConnected) return out;
+  const next = id ? document.getElementById(id) : [...box.querySelectorAll("button")].find((b) => row(b) === was[0] && name(b) === was[1]);
+  next?.focus();
+  if (next && caret && caret[0] != null) next.setSelectionRange(...caret);
+  return out;
+}
+
+const renderFriendsDialog = () => keepPlace($("#fr-lists"), drawFriendsDialog);
+
+function drawFriendsDialog() {
   const d = fr.data || { friends: [], incoming: [], outgoing: [] };
   const act = (label, run, gold) => h("button", { class: `btn btn-sm${gold ? " btn-gold" : ""}`, type: "button", onclick: run }, label);
   const row = (p, note, ...actions) => h("div", { class: `fr-line${p.online ? " is-on" : ""}${p.fresh ? " has-new" : ""}` }, initial(p.name),
@@ -1898,15 +2149,18 @@ function renderFriendsDialog() {
     ...part("Playing now", on.map((p) => friend(p, [p.version, p.server && `on ${p.server}`].filter(Boolean).join(" · ") || "In a world or a menu", p.server ? act("Join", away(() => joinFriend(p))) : null, removing(p)))),
     ...part("Offline", off.map((p) => friend(p, "", removing(p)))),
     ...part("Asked", d.outgoing.map((p) => row(p, "Waiting for them to add you back", act("Cancel", () => friendDo("friend_remove", { uuid: p.uuid }))))),
+    ...part("Not friends any more", (talk.data?.past || []).filter((p) => !friendOf(p.uuid)).map((p) => row(p, "What they wrote can still be read and reported", h("button", { class: "btn btn-sm", type: "button", "data-talk": p.uuid, "aria-label": `Messages from ${p.name || "this player"}`, onclick: () => openTalk(p.uuid) }, "Messages")))),
     ...(d.friends.length && !pd?.party ? [h("button", { class: "btn fr-party", type: "button", onclick: away(openParty) }, icon("users"), "Start a party")] : []),
     ...(d.incoming.length || d.friends.length || d.outgoing.length ? [] : [h("p", { class: "fr-note" }, fr.busy && !fr.data ? "Looking for your friends" : fr.error || "Nobody here yet. Add someone who plays with Anti Horizon to see when they're on, and where.")]));
 }
 
 async function friendDo(cmd, args) {
   $("#fr-error").textContent = "";
+  const who = signedInAs();
   try {
-    fr.data = await invoke(cmd, args);
-    fr.at = Date.now();
+    const data = await invoke(cmd, args);
+    // A list that was asked for before this change is older than this answer.
+    if (signedInAs() === who) Object.assign(fr, { data, at: Date.now(), busy: false, turn: fr.turn + 1 });
     return true;
   } catch (err) {
     $("#fr-error").textContent = String(err);
@@ -1928,7 +2182,9 @@ const unreadOf = (uuid) => talk.data?.chats?.find((c) => c.uuid === uuid)?.unrea
 const unreadAll = () => (talk.data?.chats || []).reduce((n, c) => n + (c.unread || 0), 0);
 const newLine = (n) => (n === 1 ? "A new message" : `${n} new messages`);
 const friendOf = (uuid) => fr.data?.friends.find((f) => f.uuid === uuid);
-const nameOf = (uuid) => friendOf(uuid)?.name || "Your friend";
+const nameOf = (uuid) => friendOf(uuid)?.name || talk.data?.past?.find((p) => p.uuid === uuid)?.name || "Your friend";
+/** What you were writing to someone, kept while the launcher is open. */
+const keepDraft = () => { if (talk.with) talk.drafts[talk.with] = $("#fr-text").value; };
 const newToken = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -1953,6 +2209,7 @@ function gotChats(data) {
 }
 
 function openTalk(uuid) {
+  keepDraft();
   const dlg = $("#dlg-friends");
   Object.assign(talk, { with: uuid, msgs: [], more: false, loading: true, older: "", error: "", reporting: false });
   dlg.classList.add("talking");
@@ -1964,7 +2221,7 @@ function openTalk(uuid) {
   $("#fr-report-form").hidden = true;
   $("#fr-msgs").hidden = false;
   $("#fr-report").hidden = $("#fr-block").hidden = false;
-  $("#fr-text").value = "";
+  $("#fr-text").value = talk.drafts[uuid] || "";
   $("#fr-text-label").textContent = `Write to ${nameOf(uuid)}`;
   if (!dlg.open) {
     dlg.showModal();
@@ -1977,6 +2234,7 @@ function openTalk(uuid) {
 
 /** Back to the friends list (and the conversation stops asking for news). */
 function closeTalk() {
+  keepDraft();
   const was = talk.with;
   clearTimeout(talk.timer);
   Object.assign(talk, { with: "", msgs: [], reporting: false });
@@ -2017,7 +2275,16 @@ async function fetchTalk(first) {
   try {
     const d = await invoke("chat_history", { uuid });
     if (talk.with !== uuid) return;
-    mergeTalk(d.messages || [], first ? !!d.more : null);
+    // More came in than one page holds (the window was hidden for a while): the ones between are fetched too.
+    const newest = Math.max(0, ...talk.msgs.map((m) => m.id || 0));
+    let more = d.more, list = d.messages || [];
+    for (let i = 0; !first && newest && more && list.length && list[0].id > newest && i < 20; i++) {
+      const page = await invoke("chat_history", { uuid, before: list[0].id });
+      if (talk.with !== uuid) return;
+      list = [...(page.messages || []), ...list];
+      more = page.more && page.messages.length;
+    }
+    mergeTalk(list, first ? !!d.more : null);
     talk.error = "";
   } catch (err) {
     if (talk.with !== uuid) return;
@@ -2053,7 +2320,7 @@ async function olderTalk() {
 function markSeen() {
   const uuid = talk.with;
   const last = [...talk.msgs].reverse().find((m) => m.id && !m.mine);
-  if (!uuid || !last || document.hidden || (talk.seen[uuid] || 0) >= last.id) return;
+  if (!uuid || !last || document.hidden || !document.hasFocus() || (talk.seen[uuid] || 0) >= last.id) return;
   talk.seen[uuid] = last.id;
   invoke("chat_seen", { uuid, upto: last.id }).catch(() => { talk.seen[uuid] = 0; });
   const c = talk.data?.chats?.find((x) => x.uuid === uuid);
@@ -2073,6 +2340,10 @@ function msgLine(m, who) {
 function drawTalk(opts = {}) {
   if (!talk.with) return;
   const box = $("#fr-msgs");
+  // The check every few seconds redraws only when there's something new, so text you're selecting stays selected.
+  const now = JSON.stringify([talk.with, nameOf(talk.with), new Date().toDateString(), talk.loading, talk.error, talk.more, talk.older, talk.msgs.map((m) => [m.id, m.state, m.trouble, m.text])]);
+  if (talk.drawn === now && opts.keep == null && !opts.end) return drawSay();
+  talk.drawn = now;
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
   const who = nameOf(talk.with);
   const note = (title, text, ...acts) => h("div", { class: "fr-talk-note" }, h("strong", {}, title), text ? h("p", {}, text) : null, ...acts);
@@ -2147,10 +2418,16 @@ async function sendTalk(again) {
     const r = await invoke("chat_send", { uuid, text: m.text, token: m.token });
     Object.assign(m, { id: r.id, text: r.text, at: r.at, state: "" });
     // A check for news may have brought this message in already: keep one copy.
-    talk.msgs = talk.msgs.filter((x) => x === m || x.id !== r.id);
-    tidyTalk();
+    if (talk.msgs.includes(m)) {
+      talk.msgs = talk.msgs.filter((x) => x === m || x.id !== r.id);
+      tidyTalk();
+    }
   } catch (err) {
     Object.assign(m, { state: "failed", trouble: String(err) });
+    // That conversation isn't open any more: say so, and give the text back.
+    if (!talk.msgs.includes(m)) {
+      toast(`Your message to ${nameOf(uuid)} didn't send. ${m.trouble}`, "bad", { label: "Write it again", run: () => { openTalk(uuid); $("#fr-text").value = [m.text, talk.drafts[uuid]].filter(Boolean).join(" "); } });
+    }
   }
   if (talk.with === uuid) drawTalk({ end: true });
 }
@@ -2283,10 +2560,10 @@ function checkBeforePlay(inst, first, mods) {
           acts.length ? h("div", { class: "check-acts" }, ...acts) : null);
       });
       panel("dlg-panel", `Before ${inst.name} starts`,
-        !problems.length ? "All fixed" : stops ? "This won't start yet" : "One thing to look at",
+        !problems.length ? "All fixed" : stops ? "This won't start yet" : problems.length === 1 ? "One thing to look at" : `${problems.length} things to look at`,
         [h("p", { class: "lede" }, !problems.length ? "Nothing left that would stop the game."
           : stops ? "Minecraft would stop while loading. Each one has a fix; you can also play anyway."
-          : "Minecraft starts, but this may cause trouble."),
+          : `Minecraft starts, but ${problems.length === 1 ? "this" : "these"} may cause trouble.`),
          problems.length ? h("div", { class: "checks" }, ...rows) : null,
          h("p", { class: "opt-note" }, "This check can be switched off in Settings.")],
         [h("button", { class: "btn btn-line", type: "button", onclick: () => done(false) }, "Not now"),
@@ -2300,10 +2577,14 @@ function checkBeforePlay(inst, first, mods) {
 
 // Every version of a mod, with the one the launcher suggests and why: the newest full release that fits, or after a
 // crash this mod was named in, the release before the installed one.
+let versionsTurn = 0; // the window belongs to the mod asked about last
+
 async function openVersions(inst, mod, crashed) {
   const id = "dlg-versions";
+  const turn = ++versionsTurn;
   const v = { all: false, res: null, error: "", busy: "" };
   const draw = () => {
+    if (turn !== versionsTurn) return;
     const res = v.res;
     if (!res) {
       return panel(id, mod.title, "Pick a version", v.error ? h("p", { class: "form-error", role: "alert" }, v.error) : waitLine(`Looking up every version of ${mod.title}`), []);
@@ -2341,9 +2622,10 @@ async function openVersions(inst, mod, crashed) {
     v.error = "";
     draw();
     try {
-      await invoke("install_mod", { instance: inst.id, source: mod.source, project: mod.project, kind: mod.kind || "mod", title: mod.title, icon: mod.icon || "", version: r.id });
+      const { missed } = await invoke("install_mod", { instance: inst.id, source: mod.source, project: mod.project, kind: mod.kind || "mod", title: mod.title, icon: mod.icon || "", version: r.id });
       toast(`${mod.title} ${r.number} is installed.`, "good");
-      $(`#${id}`).close();
+      if (missed?.length) toast(`${mod.title} also needs ${missed.join(", ")}, which couldn't be added. The game may not start without it.`, "bad");
+      if (turn === versionsTurn) $(`#${id}`).close();
       await afterModChange(inst.id);
     } catch (err) {
       v.error = String(err);
@@ -2422,17 +2704,21 @@ function reviewUpdates(rows) {
 
 // ---------------------------------------------------------------- import from other launchers
 
-const imp = { list: null, error: "", busy: "", lookError: "", choice: new Map() };
+const imp = { list: null, looked: [], path: "", error: "", busy: "", lookError: "", choice: new Map() };
+
+/** Folders you looked in yourself first, then what the scan found, each once. */
+const importList = (found) => [...imp.looked, ...found.filter((x) => !imp.looked.some((f) => f.path.toLowerCase() === x.path.toLowerCase()))];
 
 async function openImport() {
-  Object.assign(imp, { list: null, error: "", busy: "", lookError: "" });
+  Object.assign(imp, { list: null, looked: [], path: "", error: "", lookError: "" }); // a copy that's going on stays marked
   drawImport();
+  let found = [];
   try {
-    imp.list = await invoke("import_scan");
+    found = await invoke("import_scan");
   } catch (err) {
     imp.error = String(err);
-    imp.list = [];
   }
+  imp.list = importList(found);
   drawImport();
 }
 
@@ -2440,7 +2726,8 @@ function drawImport() {
   // Once the list is in, only an import panel that's still open is redrawn; a closed one stays closed.
   const dlg = $("#dlg-panel");
   if (imp.list !== null && !(dlg.open && dlg.dataset.owner === "import")) return;
-  const field = h("input", { id: "imp-path", placeholder: OS === "windows" ? "C:\\Users\\you\\AppData\\Roaming\\.minecraft" : "~/.minecraft", spellcheck: "false", autocomplete: "off" });
+  const was = $("#imp-path"), typing = was && document.activeElement === was ? [was.selectionStart, was.selectionEnd] : null;
+  const field = h("input", { id: "imp-path", value: imp.path, oninput: (ev) => { imp.path = ev.target.value; }, placeholder: OS === "windows" ? "C:\\Users\\you\\AppData\\Roaming\\.minecraft" : "~/.minecraft", spellcheck: "false", autocomplete: "off" });
   const look = async (ev) => {
     ev.preventDefault();
     const path = field.value.trim();
@@ -2448,7 +2735,9 @@ function drawImport() {
     imp.lookError = "";
     try {
       const f = await invoke("import_inspect", { path });
-      imp.list = [f, ...(imp.list || []).filter((x) => x.path.toLowerCase() !== f.path.toLowerCase())];
+      imp.looked = [f, ...imp.looked.filter((x) => x.path.toLowerCase() !== f.path.toLowerCase())];
+      if (imp.list) imp.list = importList(imp.list);
+      if (imp.path.trim() === path) imp.path = "";
     } catch (err) {
       imp.lookError = String(err);
     }
@@ -2465,15 +2754,22 @@ function drawImport() {
     imp.lookError ? h("p", { class: "form-error", role: "alert" }, imp.lookError) : null,
     h("p", { class: "opt-note" }, "Close the other launcher's game first, so its worlds are copied whole."),
   ], [], "import");
+  if (typing) {
+    field.focus();
+    field.setSelectionRange(...typing);
+  }
 }
 
+const impKey = (f) => `${f.path}|${f.version}|${f.name}`; // several versions can share one folder
+
 function importRow(f) {
-  const pick = imp.choice.get(f.path) || { version: f.version, loader: f.loader || (f.mods ? "fabric" : "vanilla") };
-  imp.choice.set(f.path, pick);
+  const key = impKey(f);
+  const pick = imp.choice.get(key) || { version: f.version, loader: f.loader || (f.mods ? "fabric" : "vanilla") };
+  imp.choice.set(key, pick);
   const known = !!(f.version && f.loader);
   const what = known ? `${f.loader === "vanilla" ? "Minecraft" : LOADER[f.loader] || f.loader} ${f.version}` : "Version not known";
   const sub = [f.from, what, plural(f.mods, "mod"), f.worlds ? plural(f.worlds, "world") : ""].filter(Boolean).join("  ·  ");
-  const busy = imp.busy === f.path;
+  const busy = imp.busy === key;
   const ask = known ? null : h("div", { class: "imp-ask" },
     h("label", {}, "Minecraft ", h("input", { value: pick.version, placeholder: "1.21.11", spellcheck: "false", oninput: (ev) => { pick.version = ev.target.value.trim(); } })),
     h("label", {}, "Loader ", h("select", { onchange: (ev) => { pick.loader = ev.target.value; } },
@@ -2490,7 +2786,8 @@ function importRow(f) {
 
 async function importOne(f, pick) {
   if (!pick.version) return toast("Type the Minecraft version it runs first.", "bad");
-  imp.busy = f.path;
+  if (imp.busy) return;
+  imp.busy = impKey(f);
   drawImport();
   try {
     const inst = await invoke("import_instance", {
@@ -2499,6 +2796,8 @@ async function importOne(f, pick) {
     });
     f.imported = true;
     await refresh();
+    if (inst.missed.length) toast(`${plural(inst.missed.length, "file")} couldn't be copied, something has ${inst.missed.length === 1 ? "it" : "them"} open: ${inst.missed.slice(0, 3).join(", ")}${inst.missed.length > 3 ? " and more" : ""}.`, "bad");
+    if (inst.links.length) toast(`Not copied, because they're links to somewhere else: ${inst.links.slice(0, 3).join(", ")}${inst.links.length > 3 ? " and more" : ""}.`, "bad");
     toast(`${inst.name} is copied in as its own version.`, "good", { label: "Show it", run: () => { $("#dlg-panel").close(); select(inst.id); show("play"); } });
   } catch (err) {
     fail(err);
@@ -2514,31 +2813,37 @@ const mv = { for: "", target: "", check: null, busy: "", error: "", fetching: fa
 /** The Options tab's part for moving an instance to another version: a check, then a copy on that version. */
 function moveSection(inst, waiting, box) {
   if (mv.for !== inst.id) Object.assign(mv, { for: inst.id, target: "", check: null, busy: "", error: "" });
-  if (!state.versions && !mv.fetching) {
+  if (!state.versions && !mv.fetching && !mv.error) {
     mv.fetching = true;
     invoke("get_versions")
       .then((v) => { state.versions = v; })
       .catch((err) => { mv.error = `Couldn't get Minecraft's version list: ${err}`; })
       .finally(() => { mv.fetching = false; if (ins.tab === "options" && ins.id === inst.id) renderOptions(box); });
   }
-  const releases = (state.versions?.versions || []).filter((v) => v.type === "release" && v.id !== inst.version).map((v) => v.id).slice(0, 40);
+  const releases = (state.versions?.versions || []).filter((v) => v.type === "release" && v.id !== inst.version).map((v) => v.id);
   if (!mv.target || !releases.includes(mv.target)) mv.target = releases[0] || "";
   const c = mv.check?.target === mv.target ? mv.check : null;
   const names = (list) => list.map((m) => m.title).join(", ");
   const total = c ? c.ready.length + c.missing.length + c.unknown.length : 0;
   const pick = h("select", { id: "mv-target", disabled: !!mv.busy, onchange: (ev) => { mv.target = ev.target.value; mv.error = ""; renderOptions(box); } },
     ...releases.map((id) => h("option", { value: id, selected: id === mv.target }, id)));
+  // The answer goes with the version it was asked for; by then another one may be open.
+  const done = (changes) => {
+    if (mv.for !== inst.id) return;
+    Object.assign(mv, changes, { busy: "" });
+    if (ins.tab === "options" && ins.id === inst.id) renderOptions(box);
+  };
   const check = async () => {
     mv.busy = "check";
     mv.error = "";
     renderOptions(box);
+    const target = mv.target;
     try {
-      mv.check = await invoke("move_check", { instance: inst.id, target: mv.target });
+      const got = await invoke("move_check", { instance: inst.id, target });
+      done(mv.target === target ? { check: got } : {});
     } catch (err) {
-      mv.error = String(err);
+      done(mv.target === target ? { error: String(err) } : {});
     }
-    mv.busy = "";
-    if (ins.tab === "options") renderOptions(box);
   };
   const make = async () => {
     mv.busy = "move";
@@ -2549,12 +2854,11 @@ function moveSection(inst, waiting, box) {
       await refresh();
       const extra = [r.waiting ? `${plural(r.waiting, "mod")} will be added when ${r.waiting === 1 ? "it's" : "they're"} out` : "", r.failed.length ? `couldn't add ${r.failed.join(", ")}` : ""].filter(Boolean).join("; ");
       toast(`${r.instance.name} is ready${extra ? `: ${extra}` : ""}.`, "good", { label: "Open it", run: () => { select(r.instance.id); openInstance(r.instance.id); } });
-      mv.check = null;
+      done({ check: null });
     } catch (err) {
-      mv.error = String(err);
+      if (mv.for !== inst.id) fail(err);
+      done({ error: String(err) });
     }
-    mv.busy = "";
-    if (ins.tab === "options") renderOptions(box);
   };
   return h("section", { class: "opt" },
     h("div", { class: "opt-head" }, h("h3", {}, "Move to another version")),
@@ -2562,7 +2866,8 @@ function moveSection(inst, waiting, box) {
     releases.length ? h("div", { class: "opt-form mv-form" },
       h("label", { class: "mv-label", for: "mv-target" }, "Minecraft"), pick,
       h("button", { class: "btn btn-line", type: "button", disabled: !!mv.busy || !mv.target, onclick: check }, mv.busy === "check" ? "Checking" : "Check the mods"))
-      : mv.fetching ? waitLine("Getting Minecraft's version list") : null,
+      : mv.fetching ? waitLine("Getting Minecraft's version list")
+      : mv.error ? h("div", { class: "opt-form" }, h("button", { class: "btn btn-line", type: "button", onclick: () => { mv.error = ""; renderOptions(box); } }, "Try again")) : null,
     c ? h("div", { class: "mv-result" },
       h("p", {}, total ? `${c.ready.length} of ${plural(total, "mod")} have a version for ${c.target}.` : `No mods to move: it's a plain copy on ${c.target}.`),
       c.missing.length ? h("p", { class: "opt-note" }, `Not out for ${c.target} yet: ${names(c.missing)}. They're left out for now, and the launcher tells you when each one is out.`) : null,
@@ -2578,9 +2883,16 @@ function moveSection(inst, waiting, box) {
 /** Mods a moved instance is waiting for: a message for each one that's out now, with a button to add it. */
 async function checkWaiting(now) {
   const at = Number(remember("waiting-at") || 0);
-  if (!now && Date.now() - at < 6 * 3600_000) return;
+  if (!now && Date.now() - at < 5.5 * 3600_000) return; // a little under the timer's six hours, or every other look is skipped
+  let list;
+  try {
+    list = await invoke("waiting_check");
+  } catch (err) {
+    // Couldn't look, so it doesn't count as looked: the next try comes with the next one of these.
+    if (now) fail(err);
+    return;
+  }
   remember("waiting-at", String(Date.now()));
-  const list = await invoke("waiting_check").catch(() => []);
   if (now && !list.length) toast("Nothing new yet. The launcher keeps looking.");
   bell.mods = list;
   drawBell();
@@ -2597,6 +2909,8 @@ async function addWaited(a) {
     await afterModChange(a.instance);
   } catch (err) {
     fail(err);
+    if (!bell.mods.some((x) => x.instance === a.instance && x.project === a.project)) bell.mods = [...bell.mods, a];
+    drawBell();
   }
 }
 
@@ -2620,19 +2934,23 @@ function partyLater(ms) {
 
 async function loadParty() {
   // Only for someone signed in with friends; otherwise there's nothing to ask the service.
-  if (!signedInAs() || !fr.data?.friends?.length) {
+  // A friends list that hasn't loaded says nothing about that, so a party is asked for then too.
+  if (!signedInAs() || (fr.data && !fr.data.friends?.length)) {
     party.data = null;
     return partyLater(60_000);
   }
   const inOne = !!party.data?.party;
   if (!inOne && document.hidden) return partyLater(60_000);
   const before = JSON.stringify([party.data?.party, party.data?.invites, party.error]);
+  const who = signedInAs();
   try {
     const d = await invoke("party_get");
+    if (signedInAs() !== who) return;
     party.offset = d.now - Date.now();
     party.data = d;
     party.error = "";
   } catch (err) {
+    if (signedInAs() !== who) return;
     party.error = String(err);
   }
   const changed = JSON.stringify([party.data?.party, party.data?.invites, party.error]) !== before;
@@ -2650,11 +2968,23 @@ async function loadParty() {
   partyLater(party.data?.party ? ($("#dlg-party").open ? 3000 : 6000) : 30_000);
 }
 
+/** Leaving, or not being ready any more, calls off a start that hasn't happened yet. */
+function stopCountdown() {
+  if (!party.count) return;
+  clearInterval(party.count.tick);
+  clearTimeout(party.count.go);
+  // Ready again before the time comes: it counts down again.
+  party.started = party.count.at - 1;
+  remember("party-started", String(party.started));
+  party.count = null;
+}
+
 /** Starts this player's game when the leader's start time comes (once per start). */
 function partyGo() {
   const p = party.data?.party;
+  const me = p?.members.find((m) => m.uuid === signedInAs());
+  if (party.count && (!me?.ready || p.startAt !== party.count.at)) stopCountdown();
   if (!p?.startAt || p.startAt <= party.started) return;
-  const me = p.members.find((m) => m.uuid === signedInAs());
   const inst = partyMine(p);
   const left = p.startAt - partyNow();
   if (!me?.ready || !inst || left < -30_000) return;
@@ -2666,8 +2996,10 @@ function partyGo() {
     if (el) el.textContent = `Starting in ${Math.max(1, Math.ceil((p.startAt - partyNow()) / 1000))}`;
     else redrawParty();
   }, 250);
-  setTimeout(() => {
+  const count = (party.count = { at: p.startAt, tick, go: 0 });
+  count.go = setTimeout(() => {
     clearInterval(tick);
+    party.count = null;
     if ($("#dlg-party").open) $("#dlg-party").close();
     play(inst.id, p.server ? { server: p.server } : null);
   }, Math.max(0, left));
@@ -2799,7 +3131,9 @@ function voiceSection(line) {
     err);
 }
 
-function drawParty() {
+const drawParty = () => keepPlace($("#dlg-party"), paintParty);
+
+function paintParty() {
   const d = party.data;
   const p = d?.party;
   const busy = !!party.busy;
@@ -2898,7 +3232,7 @@ async function stardustDo(command) {
     clearTimeout(sd.timer);
     Object.assign(sd, { data: null, next: 0, error: "", busy: "", turn: sd.turn + 1, who });
   }
-  if (!who || sd.busy === "stardust_claim") return drawStardust();
+  if (!who || sd.busy === "stardust_claim" || sd.busy === "stardust_new_year") return drawStardust();
   // Only the newest question's answer counts: one asked before a claim, or for another account, is out of date.
   const turn = sd.turn + 1;
   Object.assign(sd, { busy: command, error: "", turn, at: Date.now() });
@@ -2920,6 +3254,7 @@ async function stardustDo(command) {
     sd.timer = setTimeout(loadStardust, sd.next - Date.now() + 1500);
   }
   drawStardust();
+  if (data) offerNewYear();
 }
 
 async function claimStardust() {
@@ -2937,6 +3272,42 @@ async function claimStardust() {
   }
   // The button that had the keyboard was redrawn or is gone.
   ($("#sd-body .btn") || $("#dlg-stardust [data-close]")).focus();
+}
+
+// The New Year gift: the service says whether there's one for you, this PC's calendar when to offer it. It's offered once
+// by itself on January 1; until it's claimed it waits in the notifications too.
+const newYearGift = () => { const now = new Date(); return now.getMonth() === 0 && now.getDate() === 1 ? sd.data?.newYear || null : null; };
+
+function offerNewYear() {
+  const gift = newYearGift(), key = gift && `${gift.year}:${sd.who}`;
+  if (!gift || remember("newyear-gift") === key) return;
+  if (wl.on || document.querySelector("dialog[open]")) return void setTimeout(offerNewYear, 2000);
+  remember("newyear-gift", key);
+  openNewYear();
+}
+
+function openNewYear() {
+  const gift = newYearGift();
+  if (!gift) return;
+  $("#nygift-say").textContent = `${amountOf(gift.amount)} Stardust for you, to spend on anything in the store. It's here today only.`;
+  $("#nygift-error").hidden = true;
+  $("#dlg-nygift").showModal();
+}
+
+async function claimNewYear() {
+  const btn = $("#nygift-get"), err = $("#nygift-error");
+  btn.disabled = true;
+  err.hidden = true;
+  await stardustDo("stardust_new_year");
+  btn.disabled = false;
+  if (sd.data?.got && !sd.error) {
+    $("#dlg-nygift").close();
+    toast(`${amountOf(sd.data.got)} Stardust added. You have ${amountOf(sd.data.balance)}.`, "good");
+    delete sd.data.got;
+    return;
+  }
+  err.textContent = sd.error || "That didn't work. Try again in a moment.";
+  err.hidden = false;
 }
 
 function openStardust() {
@@ -3063,6 +3434,7 @@ setInterval(() => {
   if (el) el.textContent = nextStardust();
 }, 15_000);
 window.addEventListener("focus", () => {
+  markSeen();
   // Back from the store: what was bought there shows here.
   if (sd.shopping && signedInAs()) {
     sd.shopping = false;
@@ -3113,7 +3485,7 @@ function findIndex() {
   add("Join with a code", "Action", "Get the version a friend shared", openCodeDialog);
   add("Party", "Action", "Start or join a party with friends", openParty);
   add("Stardust", "Action", "Your balance and today's reward", openStardust);
-  add("Open the store", "Action", "Wings and hats for Stardust, on our website", () => openStore());
+  add("Open the store", "Action", "Wings, hats, trails and pets for Stardust, on our website", () => openStore());
   add("Add a friend", "Action", "By their Minecraft name", openFriends);
   const here = current();
   if (here && !here.dev) add("Check for mod updates", "Action", `In ${here.name}`, () => showInstalled(here.id, "mod", ""));
@@ -3124,11 +3496,7 @@ function findIndex() {
 /** The Mods page for one version, searched for one name. */
 function showInstalled(instance, kind, query) {
   const m = state.mods;
-  if (m.instance !== instance) {
-    m.instance = instance;
-    m.updates = new Map();
-    m.updatesFor = "";
-  }
+  modsFor(instance);
   Object.assign(m, { kind, category: "", filter: "all", query });
   $("#mods-q").value = query;
   const kb = $(`#mods-kind [data-k="${kind}"]`);
@@ -3183,7 +3551,8 @@ function findRun(i) {
 
 async function openFind() {
   const dlg = $("#dlg-find");
-  if (dlg.open) return;
+  // Not over a sign-in or an update that's going on: picking something there closes what's open.
+  if (dlg.open || $("#dlg-login").open || $("#dlg-update").open) return;
   find.at = 0;
   $("#find-q").value = "";
   findIndex();
@@ -3191,9 +3560,9 @@ async function openFind() {
   dlg.showModal();
   $("#find-q").focus();
   // Worlds, servers and mods arrive a moment later; the list fills in as they do.
-  const loads = state.instances.filter((i) => !i.dev).slice(0, 12).map(async (inst) => {
+  const loads = state.instances.filter((i) => !i.dev).map(async (inst) => {
     const [r, mods] = await Promise.all([
-      find.recents.has(inst.id) ? find.recents.get(inst.id) : invoke("recents", { instance: inst.id }).catch(() => null),
+      invoke("recents", { instance: inst.id }).catch(() => null),
       invoke("list_mods", { instance: inst.id }).catch(() => []),
     ]);
     if (r) find.recents.set(inst.id, r);
@@ -3201,8 +3570,15 @@ async function openFind() {
   });
   find.mods = (await Promise.all(loads)).flat();
   if (dlg.open) {
+    // What was marked stays marked, wherever it is in the longer list.
+    const was = find.shown[find.at], same = (it) => it.kind === was?.kind && it.label === was.label && it.sub === was.sub;
     findIndex();
     findDraw();
+    const at = was ? find.shown.findIndex(same) : -1;
+    if (at >= 0) {
+      find.at = at;
+      findMark();
+    }
   }
 }
 
@@ -3225,7 +3601,7 @@ function wireFind() {
       findRun(find.at);
     }
   });
-  $("#dlg-find").addEventListener("click", (ev) => { if (ev.target.id === "dlg-find") $("#dlg-find").close(); });
+  closeOutside($("#dlg-find"));
   document.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === "k") {
       ev.preventDefault();
@@ -3282,6 +3658,12 @@ async function prefetch(id) {
   } finally {
     state.prefetching.delete(id);
   }
+  // Play was pressed while the files came in.
+  const wait = state.playAfter;
+  if (wait?.id === id) {
+    state.playAfter = null;
+    play(id, wait.quick);
+  }
 }
 
 // ---------------------------------------------------------------- presets (in the Wardrobe)
@@ -3295,11 +3677,12 @@ function pngBytes(dataUrl) {
 }
 
 /** A look with only what the catalog still has: an old preset may name a cape that's gone. */
-const presetLook = (p) => Object.fromEntries(["cape", "wings", "head", "trail", "pet"].map((k) => [k, !cos.catalog || cos.catalog[k]?.some((c) => c.id === p[k]) ? p[k] || null : null]));
-/** A preset as this account can wear it: one saved on another account may have a cape only that one was given. */
+const presetLook = (p) => Object.fromEntries(["cape", "wings", "head", "trail", "pet"].map((k) => [k, !cos.catalog || k !== "cape" || cos.catalog[k]?.some((c) => c.id === p[k]) ? p[k] || null : null]));
+/** A preset as this account can wear it: one saved on another account may have pieces this one doesn't own. */
 function presetOn(p) {
   const look = presetLook(p);
-  return cosWearable("cape", look.cape) ? look : { ...look, cape: null };
+  // Which pieces are free comes with the store; without it only a gift cape is known to be someone else's.
+  return Object.fromEntries(Object.entries(look).map(([k, id]) => [k, (k === "cape" || cos.store) && !cosWearable(k, id) ? null : id]));
 }
 const lookWords = (p) => ["cape", "wings", "head", "trail", "pet"].map((k) => cos.catalog?.[k]?.find((c) => c.id === p[k])?.name).filter(Boolean).join(" · ") || "No cosmetics";
 
@@ -3307,7 +3690,7 @@ function presetsPane() {
   const list = cos.presets || [];
   const picked = list.find((p) => p.id === cos.preset);
   const form = h("form", { class: "pre-save", onsubmit: (ev) => { ev.preventDefault(); savePreset(ev.target.elements.name.value); } },
-    h("input", { name: "name", maxlength: "32", placeholder: "Name what you're wearing", autocomplete: "off", spellcheck: "false", "aria-label": "Preset name" }),
+    h("input", { name: "name", maxlength: "32", value: cos.naming || "", "data-f": "preset name", oninput: (ev) => { cos.naming = ev.target.value; }, placeholder: "Name what you're wearing", autocomplete: "off", spellcheck: "false", "aria-label": "Preset name" }),
     h("button", { class: "btn btn-line", type: "submit", disabled: !cos.name || cos.busy }, icon("plus"), "Save as preset"));
   const cards = list.map((p) => h("div", { class: p.id === cos.preset ? "cos-card is-picked" : "cos-card" },
     h("button", { class: "cos-pick", type: "button", "data-f": `preset ${p.id}`, "aria-pressed": String(p.id === cos.preset), onclick: () => previewPreset(p) },
@@ -3334,16 +3717,20 @@ function previewPreset(p) {
 
 async function savePreset(name) {
   if (!cos.name) return addAccount();
+  if (cos.saving) return;
+  cos.saving = true;
   cos.error = "";
   try {
     const t = trying();
     const p = await invoke("preset_save", { name, skin: String(t.url || "").startsWith("data:image/png") ? t.url : "", variant: t.slim ? "slim" : "classic", look: presetLook(cos.look) });
     cos.presets = [...(cos.presets || []), p];
     cos.preset = p.id;
+    cos.naming = "";
     toast(`Saved ${p.name}. It's in the game's Presets tab too.`, "good");
   } catch (err) {
     cos.error = String(err);
   }
+  cos.saving = false;
   renderWardrobe();
 }
 
@@ -3352,12 +3739,15 @@ async function wearPreset(p) {
   cos.error = "";
   renderWardrobe();
   try {
-    if (p.picture) await wearing(await invoke("upload_skin", pngBytes(p.picture), { headers: { "x-variant": p.variant } }));
-    const done = await invoke("cosmetics_set", { look: presetOn(p) });
+    // The pieces first: if they're refused, the skin hasn't changed either.
+    const all = presetLook(p), look = presetOn(p);
+    const done = await invoke("cosmetics_set", { look });
     cos.saved = presetLook(done.look);
     cos.look = { ...cos.saved };
+    if (p.picture) await wearing(await invoke("upload_skin", pngBytes(p.picture), { headers: { "x-variant": p.variant } }));
     mirror();
-    toast(`You're wearing ${p.name}.`, "good");
+    const left = Object.keys(all).filter((k) => all[k] && !look[k]).map((k) => cos.catalog?.[k]?.find((c) => c.id === all[k])?.name || k);
+    toast(left.length ? `You're wearing ${p.name}, without what this account doesn't own: ${left.join(", ")}.` : `You're wearing ${p.name}.`, "good");
   } catch (err) {
     cos.error = String(err);
   }
@@ -3380,11 +3770,31 @@ async function deletePreset(p) {
 
 // ---------------------------------------------------------------- wiring
 
+/** A press on the dimmed part beside a drawer closes it. The press has to start there too: selecting text and letting go outside doesn't count. */
+function closeOutside(dlg) {
+  // An empty spot in the drawer and the dimmed part are both the dialog itself, so where the press was decides.
+  const beside = (ev) => {
+    const r = dlg.getBoundingClientRect();
+    return ev.target === dlg && (ev.clientX < r.left || ev.clientX >= r.right || ev.clientY < r.top || ev.clientY >= r.bottom);
+  };
+  let began = false;
+  dlg.addEventListener("pointerdown", (ev) => { began = beside(ev); });
+  dlg.addEventListener("click", (ev) => { if (began && beside(ev)) dlg.close(); });
+}
+
+/** Closing the window first writes what's still waiting to be written, for two seconds at most. */
+async function leave(win) {
+  await Promise.race([saveNow().then(keepNow), new Promise((r) => setTimeout(r, 2000))]);
+  win.close().catch(fail);
+}
+
 function wire() {
   const win = window.__TAURI__.window.getCurrentWindow();
   $("#wc-min").addEventListener("click", () => win.minimize().catch(fail));
   $("#wc-max").addEventListener("click", () => win.toggleMaximize().catch(fail));
-  $("#wc-close").addEventListener("click", () => win.close().catch(fail));
+  $("#wc-close").addEventListener("click", () => leave(win));
+  // Alt+F4 and the taskbar close it without that button; the window loses focus on the way there.
+  window.addEventListener("blur", () => saveNow());
   wireDeck();
   wireYou();
   wireDrops();
@@ -3394,7 +3804,7 @@ function wire() {
   $("#bring-menu").addEventListener("click", () => closeDrop());
   $("#to-settings").addEventListener("click", () => (state.view === "settings" ? goBack() : show("settings")));
   frSlot.addEventListener("click", openFriends);
-  $("#dlg-friends").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+  closeOutside($("#dlg-friends"));
   for (const b of $$("#v-tabs button")) b.addEventListener("click", () => versionsSide(b.dataset.t));
   $("#wd-store").addEventListener("click", (ev) => openStore("", ev.currentTarget));
   for (const b of $$("[data-back]")) b.addEventListener("click", goBack);
@@ -3450,9 +3860,7 @@ function wire() {
   $("#new-play").addEventListener("click", () => createInstance(true));
 
   $("#mods-instance").addEventListener("change", (ev) => {
-    state.mods.instance = ev.target.value;
-    state.mods.updates = new Map();
-    state.mods.updatesFor = "";
+    modsFor(ev.target.value);
     enterMods();
   });
   $("#inst-filter").addEventListener("change", (ev) => {
@@ -3506,7 +3914,17 @@ function wire() {
   $("#dlg-login").addEventListener("close", () => invoke("login_cancel").catch(() => {}));
 
   for (const id of ["s-mem", "s-java", "s-jvm"]) $(`#${id}`).addEventListener("input", saveSettings);
-  for (const id of ["s-gc", "s-min", "s-tray", "s-check", "s-gpu", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends", "s-keep", "s-xmas"]) $(`#${id}`).addEventListener("change", saveSettings);
+  for (const id of ["s-gc", "s-min", "s-tray", "s-check", "s-gpu", "s-jei", "s-client", "s-prefetch", "s-discord", "s-friends", "s-newyear"]) $(`#${id}`).addEventListener("change", saveSettings);
+  $("#s-keep").addEventListener("change", async (ev) => {
+    const box = ev.currentTarget;
+    if (!box.checked) {
+      // Unticked only after a yes: saving with it off deletes the copy.
+      box.checked = true;
+      if (!(await ask("Delete the copy of your setup?", "The saved copy of your versions, mods, settings and presets is deleted. What you have in the launcher stays.", "Delete the copy"))) return;
+      box.checked = false;
+    }
+    saveSettings();
+  });
   $("#import-other").addEventListener("click", openImport);
   wireFind();
   $("#fr-add").addEventListener("submit", async (ev) => {
@@ -3532,34 +3950,38 @@ function wire() {
   $("#s-console").addEventListener("change", (ev) => remember("console", ev.target.checked ? "on" : "off"));
   $("#s-intro").addEventListener("change", (ev) => remember("intro", ev.target.checked ? "on" : "off"));
   $("#s-keep-open").addEventListener("click", () => invoke("keep_open").catch(fail));
-  $("#s-still").addEventListener("change", (ev) => { remember("still", ev.target.checked ? "off" : "on"); snowGo(); });
+  $("#s-still").addEventListener("change", (ev) => { remember("still", ev.target.checked ? "off" : "on"); snowGo(); fireGo(); });
 }
 
+const askedFor = new Set(); // new ones the list was fetched for already
 let fetchingNew = false;
 
 listen("progress", ({ payload }) => {
   // A modpack's new instance reports progress before the list knows it; fetch the list once to show its name.
-  if (!fetchingNew && !state.instances.some((i) => i.id === payload.id)) {
+  if (!fetchingNew && !askedFor.has(payload.id) && !state.instances.some((i) => i.id === payload.id)) {
     fetchingNew = true;
+    askedFor.add(payload.id);
     refresh().finally(() => (fetchingNew = false));
   }
   const before = state.busy.get(payload.id)?.stage;
   if (["Ready", "Stopped", "Playing"].includes(payload.stage)) state.busy.delete(payload.id);
   else state.busy.set(payload.id, payload);
-  if (["Ready", "Stopped"].includes(payload.stage) && state.prefetching.has(payload.id)) {
-    state.prefetching.delete(payload.id);
-    const wait = state.playAfter;
-    if (wait?.id === payload.id) {
-      state.playAfter = null;
-      if (payload.stage === "Ready") setTimeout(() => play(wait.id, wait.quick), 0);
-    }
-  }
   if (before !== state.busy.get(payload.id)?.stage) {
     renderPlay();
     renderTiles();
   }
+  const go = $("#inst-head .btn-gold");
+  if (go && $("#dlg-inst").open && ins.id === payload.id) {
+    go.disabled = state.busy.has(payload.id);
+    go.lastChild.textContent = busyWord(state.busy.get(payload.id));
+  }
   status();
 });
+
+/** The Play button's word in a version's window: what is being done, and how far it is. */
+const busyWord = (b) => (b ? `${b.stage || "Getting ready"}${b.total ? ` ${Math.floor((b.done / b.total) * 100)}%` : ""}` : "Play");
+
+listen("trouble", ({ payload }) => toast(payload, "bad"));
 
 listen("offline", ({ payload }) => toast(`No internet, so you're playing offline as ${payload.name}. Your worlds work; servers need a connection.`));
 
@@ -3569,6 +3991,7 @@ listen("game", async ({ payload }) => {
     loadJump(true);
     loadPictures();
   }
+  if (state.view === "mods") renderInstalled(); // "Close Minecraft to update" comes and goes with the game
   if (!payload.running && payload.code && !payload.forced) explainCrash(payload.id, payload.code);
 });
 
@@ -3614,14 +4037,16 @@ async function init() {
   await startWelcome();
   listen("keep", ({ payload }) => wlProgress(payload));
   setInterval(() => { if (!document.hidden) keepSoon(); }, 10 * 60_000);
-  try {
-    [state.settings, state.accounts, state.ram, state.version, state.features] = await Promise.all([
-      invoke("get_settings"), invoke("list_accounts"), invoke("system_memory_mb"), window.__TAURI__.app.getVersion(), invoke("features"),
-    ]);
-  } catch (err) {
-    fail(err);
+  // One that fails doesn't take the others with it.
+  const parts = { settings: invoke("get_settings"), accounts: invoke("list_accounts"), ram: invoke("system_memory_mb"), version: window.__TAURI__.app.getVersion(), features: invoke("features") };
+  await Promise.all(Object.entries(parts).map(([key, asked]) => asked.then((v) => { state[key] = v; }, fail)));
+  if (themeOver(themeOf(state.settings?.theme))) await endThemes();
+  else {
+    applyTheme(state.settings?.theme);
+    endThemes();
   }
-  applyTheme(state.settings?.theme);
+  // For a launcher left open past the end.
+  setInterval(endThemes, 10 * 60_000);
   setTimeout(askTheme, 2500);
   // CurseForge appears once this version of the launcher carries its own CurseForge key; until then, Modrinth only.
   if (!state.features?.curseforge) {
@@ -3631,8 +4056,12 @@ async function init() {
   renderWho();
   loadFace();
   sdSlot.addEventListener("click", openStardust);
+  $("#nygift-get").addEventListener("click", claimNewYear);
+  for (const b of $$("[data-frame]")) b.addEventListener("click", () => { frame.on[b.dataset.frame] = !frame.on[b.dataset.frame]; drawFrame(); });
+  $("#frame-save").addEventListener("click", () => shareFrame(true));
+  $("#frame-copy").addEventListener("click", () => shareFrame(false));
   // A click beside the drawer closes it.
-  $("#dlg-stardust").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+  closeOutside($("#dlg-stardust"));
   loadStardust();
   await refresh();
   if (!state.instances.length) versionsSide("all");
@@ -3641,7 +4070,11 @@ async function init() {
   // The other pages are laid out before they're thrown to, so there's never an empty one sliding in.
   enterMods();
   loadFriends(true).finally(() => partyLater(1500));
-  setInterval(() => { if (!document.hidden && !minimised) loadFriends(true); }, 60_000);
+  setInterval(() => {
+    if (document.hidden || minimised) return;
+    loadFriends(true);
+    if (state.view === "play") loadJump(false);
+  }, 60_000);
   // On a laptop with two graphics chips, Settings offers to start Minecraft on the fast one.
   invoke("gpus").then((g) => {
     if (!g.fast || !g.saving) return;
@@ -3659,24 +4092,64 @@ async function init() {
   if (first && !first.profile && !first.last_played) setTimeout(() => prefetch(first.id), 4000);
   $("#s-update").addEventListener("click", () => (update.ready ? installUpdate() : checkUpdate(true)));
   // While installing, the card can't be dismissed: the launcher is about to close for the installer.
-  $("#dlg-update").addEventListener("cancel", (ev) => ev.preventDefault());
-  setTimeout(() => checkUpdate(false), 3000);
-  setInterval(() => { if (!update.ready) checkUpdate(false); }, EVERY_FEW_HOURS);
+  // On a Mac and on Linux it can, while it's still only downloading.
+  $("#dlg-update").addEventListener("cancel", (ev) => { if (!update.closable) ev.preventDefault(); });
+  updateOnOpen().then((leaving) => { if (!leaving) setTimeout(() => checkUpdate(false), 1500); });
+  // Also with one downloaded already: a newer one takes its place.
+  setInterval(() => checkUpdate(false), EVERY_FEW_HOURS);
 }
 
 // ---------------------------------------------------------------- launcher updates
 
-// The launcher looks for a newer version when it opens and every few hours after, and downloads it in the
-// background. Once it's ready, the bell says so; pressing Update there shows a small Updating card while the new version installs out of sight, then the launcher reopens on it. Nothing installs by itself, so a game
-// or a download is never cut off.
+// A newer version that's there when the launcher opens goes in right then, before anyone has started something. One that
+// comes out later is downloaded in the background and waits: the bell says so, and pressing Update there shows a small
+// Updating card while it installs, then the launcher reopens on it. So a game or a download is never cut off.
 const update = { checking: false, ready: null, pct: 0 };
 const EVERY_FEW_HOURS = 6 * 60 * 60 * 1000;
+
+const inUse = () => wl.on || state.instances.some((i) => i.running) || !!(state.busy.size || state.mods.installing.size || state.mods.updating.size);
+
+function updatingCard(version, notes, words) {
+  $("#updating-version").textContent = `Version ${plainVersion(version)}`;
+  $("#updating-notes").textContent = notes || "";
+  $("#updating-state").textContent = words;
+  const card = $("#dlg-update");
+  if (!card.open) card.showModal();
+  return card;
+}
+
+/** Once, as the launcher opens. True when it's closing for a newer version; if anything is in the way, it just stays open. */
+async function updateOnOpen() {
+  const asked = performance.now();
+  const next = await invoke("update_waiting").catch(() => null);
+  // After a slow answer someone may be in the middle of something. The bell offers it then.
+  if (!next || inUse() || performance.now() - asked > 7000) return false;
+  const card = updatingCard(next.version, next.notes, "Getting the new version. The launcher closes and opens again by itself.");
+  await new Promise((r) => setTimeout(r, 1400));
+  try {
+    if (await invoke("update_now", { version: next.version })) return true;
+    // On a Mac and on Linux the launcher downloads it and puts it in place itself.
+    update.closable = true;
+    $("#updating-state").textContent = "Getting the new version. Press Escape to go on without it; it's offered again later.";
+    update.ready = await invoke("update_check");
+    update.closable = false;
+    if (update.ready && card.open && !inUse()) {
+      await invoke("update_install");
+      return true;
+    }
+  } catch {
+    update.ready = null;
+  }
+  update.closable = false;
+  card.close();
+  return false;
+}
 
 function updateRow() {
   const text = $("#s-update-text");
   const button = $("#s-update");
   if (update.ready) {
-    text.textContent = `Version ${update.ready.version} is downloaded and ready.`;
+    text.textContent = `Version ${plainVersion(update.ready.version)} is downloaded and ready.`;
     button.textContent = "Restart to update";
     button.classList.add("btn-gold");
     button.classList.remove("btn-line");
@@ -3684,7 +4157,7 @@ function updateRow() {
     text.textContent = update.pct ? `Downloading the new version: ${update.pct}%` : "Checking for a new version";
     button.textContent = "Checking";
   } else {
-    text.textContent = update.note || `You're on ${state.version}. New versions download in the background, and the bell tells you when one is ready.`;
+    text.textContent = update.note || `You're on ${plainVersion(state.version)}. New versions go in when you open the launcher. If one comes out while it's open, the bell tells you.`;
     button.textContent = "Check now";
   }
   button.disabled = update.checking;
@@ -3697,16 +4170,16 @@ async function checkUpdate(manual) {
   updateRow();
   try {
     update.ready = await invoke("update_check");
-    update.note = update.ready ? "" : `You're on ${state.version}, the newest version.`;
+    update.note = update.ready ? "" : `You're on ${plainVersion(state.version)}, the newest version.`;
     if (!update.ready && manual) toast("The launcher is up to date.");
   } catch (err) {
-    update.note = "Couldn't reach the update server. It tries again next time the launcher opens.";
+    update.note = "Couldn't reach the update server. It tries again in a few hours.";
     if (manual) fail(err);
   }
   update.checking = false;
   updateRow();
   drawBell();
-  if (update.ready && manual) toast(`Version ${update.ready.version} is ready.`, "good", { label: "Update", run: installUpdate });
+  if (update.ready && manual) toast(`Version ${plainVersion(update.ready.version)} is ready.`, "good", { label: "Update", run: installUpdate });
 }
 
 async function installUpdate() {
@@ -3715,11 +4188,11 @@ async function installUpdate() {
     const yes = await ask("Update while playing?", "The game keeps running, but the launcher closes for a moment, so its console stops showing this game's output.", "Update now");
     if (!yes) return;
   }
-  const card = $("#dlg-update");
-  $("#updating-version").textContent = `Version ${update.ready.version}`;
-  $("#updating-notes").textContent = update.ready.notes || "";
-  $("#updating-state").textContent = "Installing. The launcher reopens in a moment.";
-  card.showModal();
+  if (state.busy.size || state.mods.installing.size || state.mods.updating.size) {
+    const yes = await ask("Update during a download?", "Something is still downloading. The launcher closes for the update, so that download stops and you'd have to start it again.", "Update now");
+    if (!yes || !update.ready) return;
+  }
+  const card = updatingCard(update.ready.version, update.ready.notes, "Installing. The launcher reopens in a moment.");
   // Long enough to read, then the installer takes over; the launcher closes for it and reopens when it's done.
   await new Promise((r) => setTimeout(r, 1400));
   try {
@@ -3760,11 +4233,12 @@ function whenAgo(seconds) {
 function size(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
-  return `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+  return `${(n / 1073741824).toFixed(1)} GB`;
 }
 
 async function openInstance(id, tab = "content") {
-  Object.assign(ins, { id, tab, kind: "all", query: "", page: 0, rel: "", items: [], pack: null, openWorld: "", shareCode: null });
+  Object.assign(ins, { id, tab, kind: "all", query: "", page: 0, rel: "", items: [], pack: null, packUpdating: false, openWorld: "", shareCode: null, sharing: false, exporting: false, backingUp: "" });
   $("#dlg-inst").showModal();
   renderInst();
   loadPackStatus();
@@ -3773,10 +4247,12 @@ async function openInstance(id, tab = "content") {
 }
 
 async function loadInstContent() {
+  const id = ins.id;
   const [mods, packs] = await Promise.all([
-    invoke("list_mods", { instance: ins.id }).catch(() => []),
-    invoke("list_datapacks", { instance: ins.id }).catch(() => []),
+    invoke("list_mods", { instance: id }).catch(() => []),
+    invoke("list_datapacks", { instance: id }).catch(() => []),
   ]);
+  if (ins.id !== id) return; // another version was opened meanwhile
   ins.items = [...mods, ...packs];
 }
 
@@ -3789,7 +4265,7 @@ function renderInst() {
     h("div", { class: "inst-name" }, h("h2", { id: "inst-title" }, inst.name), h("p", {}, inst.play_seconds ? `${versionLine(inst)} · ${playtime(inst.play_seconds)}` : versionLine(inst))),
     h("div", { class: "inst-actions" },
       inst.running ? h("span", { class: "live" }, h("span", { class: "dot" }), "Playing")
-        : h("button", { class: "btn btn-gold", disabled: !!busy, onclick: () => play(inst.id) }, icon("play"), busy ? "Getting ready" : "Play"),
+        : h("button", { class: "btn btn-gold", disabled: !!busy, onclick: () => play(inst.id) }, icon("play"), busyWord(busy)),
       h("button", { class: "tool", title: "Open folder", "aria-label": "Open folder", onclick: () => openFolder(inst.id, "") }, icon("folder")),
       h("button", { class: "tool", title: "Close", "aria-label": "Close", onclick: () => $("#dlg-inst").close() }, icon("close"))));
   for (const b of $$("#inst-tabs button")) b.setAttribute("aria-current", String(b.dataset.t === ins.tab));
@@ -3818,11 +4294,19 @@ function renderContent(box) {
 
   const search = h("label", { class: "search" }, icon("search"),
     h("input", { type: "search", value: ins.query, placeholder: `Search ${ins.items.length} projects...`, "aria-label": "Search", autocomplete: "off", spellcheck: "false",
-      oninput: (ev) => { ins.query = ev.target.value; ins.page = 0; renderContent(box); setTimeout(() => { const i = $("#inst-body input[type=search]"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); } }));
+      oninput: (ev) => {
+        const at = ev.target.selectionStart;
+        ins.query = ev.target.value;
+        ins.page = 0;
+        renderContent(box);
+        const i = $("input[type=search]", box);
+        i.focus();
+        i.setSelectionRange(at, at);
+      } }));
   const sort = h("label", { class: "inline glass sort" }, h("span", {}, "Sort"),
     h("select", { "aria-label": "Sort", onchange: (ev) => { ins.sort = ev.target.value; renderContent(box); } },
       ...[["az", "Name (A-Z)"], ["za", "Name (Z-A)"], ["on", "Switched on first"]].map(([v, t]) => h("option", { value: v, selected: ins.sort === v }, t))));
-  const add = h("button", { class: "btn btn-line", onclick: () => { $("#dlg-inst").close(); state.mods.instance = ins.id; show("mods"); } }, icon("plus"), "Add content");
+  const add = h("button", { class: "btn btn-line", onclick: () => { $("#dlg-inst").close(); modsFor(ins.id); show("mods"); } }, icon("plus"), "Add content");
   const chips = h("div", { class: "ichips", role: "group", "aria-label": "Show" },
     ...["all", "mod", "resourcepack", "shader", "datapack"].map((k) => h("button", {
       class: "chip", type: "button", "aria-pressed": String(ins.kind === k), onclick: () => { ins.kind = k; ins.page = 0; renderContent(box); },
@@ -3875,7 +4359,7 @@ async function toggleContent(x) {
 }
 
 async function removeContent(x) {
-  if (!(await ask(`Remove ${x.title}?`, "The file is deleted from this version. You can install it again any time.", "Remove"))) return;
+  if (!(await ask(`Remove ${x.title}?`, `The file goes to the ${BIN}. You can install it again any time.`, "Remove"))) return;
   try {
     if (x.kind === "datapack") await invoke("remove_datapack", { instance: ins.id, file: x.file });
     else await invoke("remove_mod", { instance: ins.id, kind: x.kind, file: x.file });
@@ -3890,15 +4374,16 @@ async function removeContent(x) {
 // ---- Files: the instance's game folder, one folder at a time
 
 async function renderFiles(box) {
-  const rel = ins.rel;
+  const { rel, id } = ins;
   let list = [];
   try {
-    list = await invoke("list_dir", { instance: ins.id, rel });
+    list = await invoke("list_dir", { instance: id, rel });
   } catch (err) {
+    if (ins.tab !== "files" || ins.id !== id || ins.rel !== rel) return;
     ins.rel = "";
     return box.replaceChildren(empty(String(err), "Back to the top", () => renderFiles(box)));
   }
-  if (ins.tab !== "files" || ins.rel !== rel) return;
+  if (ins.tab !== "files" || ins.id !== id || ins.rel !== rel) return;
   const parts = rel ? rel.split("/") : [];
   const crumbs = h("div", { class: "crumbs" },
     h("button", { class: "linkish", onclick: () => { ins.rel = ""; renderFiles(box); } }, insInst()?.name || "Game folder"),
@@ -3909,7 +4394,7 @@ async function renderFiles(box) {
     ? h("div", { class: "ilist flist" }, ...list.map((f) => h("div", {
         class: f.dir ? "frow is-dir" : "frow",
         onclick: f.dir ? () => { ins.rel = rel ? `${rel}/${f.name}` : f.name; renderFiles(box); } : null,
-      }, icon(f.dir ? "folder" : "file"), h("span", { class: "fname" }, f.name),
+      }, icon(f.dir ? "folder" : "file"), h("span", { class: "fname" }, f.dir ? h("button", { class: "linkish", type: "button" }, f.name) : f.name),
         h("span", { class: "fmeta" }, f.dir ? "" : size(f.size)), h("span", { class: "fmeta" }, whenAgo(f.modified)))))
     : empty("This folder is empty.");
   box.replaceChildren(h("div", { class: "ibar" }, crumbs, open), rows);
@@ -3919,32 +4404,33 @@ async function renderFiles(box) {
 
 async function renderWorlds(box) {
   let list = [];
+  const id = ins.id;
   try {
-    list = await invoke("list_worlds", { instance: ins.id });
+    list = await invoke("list_worlds", { instance: id });
   } catch (err) {
     return box.replaceChildren(empty(String(err)));
   }
-  if (ins.tab !== "worlds") return;
+  if (ins.tab !== "worlds" || ins.id !== id) return;
   if (!list.length) return box.replaceChildren(empty("No worlds yet. Make one in Singleplayer and it shows up here."));
   const open = list.find((w) => w.id === ins.openWorld);
   const backups = open ? await backupList(open, box) : null;
-  if (ins.tab !== "worlds") return;
+  if (ins.tab !== "worlds" || ins.id !== id) return;
   box.replaceChildren(h("div", { class: "wgrid" }, ...list.map((w) => h("article", { class: w === open ? "world is-open" : "world" },
-    thumb(w.icon, w.id, "thumb-lg"),
-    h("div", { class: "world-main" }, h("h3", {}, w.id),
-      h("p", {}, [w.modified ? `Played ${whenAgo(w.modified)}` : "", w.packs ? `${w.packs} data pack${w.packs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "))),
+    thumb(w.icon, w.name, "thumb-lg"),
+    h("div", { class: "world-main" }, h("h3", { title: `Folder: ${w.id}` }, w.name),
+      h("p", {}, w.gone ? "Deleted. Its backups are still here." : [w.modified ? `Played ${whenAgo(w.modified)}` : "", w.packs ? `${w.packs} data pack${w.packs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · "))),
     h("div", { class: "world-tools" },
-      h("button", { class: w === open ? "tool is-on" : "tool", title: "Backups", "aria-label": `Backups of ${w.id}`, "aria-expanded": String(w === open), onclick: () => toggleBackups(w, box) }, icon("history")),
-      h("button", { class: "tool", title: "Open folder", "aria-label": `Open ${w.id}'s folder`, onclick: () => invoke("open_world", { instance: ins.id, id: w.id }).catch(fail) }, icon("folder")),
-      h("button", { class: "tool tool-bad", title: "Delete", "aria-label": `Delete ${w.id}`, onclick: () => deleteWorld(w, box) }, icon("trash"))),
+      h("button", { class: w === open ? "tool is-on" : "tool", title: "Backups", "aria-label": `Backups of ${w.name}`, "aria-expanded": String(w === open), onclick: () => toggleBackups(w, box) }, icon("history")),
+      w.gone ? null : h("button", { class: "tool", title: "Open folder", "aria-label": `Open ${w.name}'s folder`, onclick: () => invoke("open_world", { instance: ins.id, id: w.id }).catch(fail) }, icon("folder")),
+      w.gone ? null : h("button", { class: "tool tool-bad", title: "Delete", "aria-label": `Delete ${w.name}`, onclick: () => deleteWorld(w, box) }, icon("trash"))),
     w === open ? backups : null))));
 }
 
 async function deleteWorld(w, box) {
-  if (!(await ask(`Delete ${w.id}?`, `The world goes to the ${BIN}, so you can still get it back from there.`, "Delete"))) return;
+  if (!(await ask(`Delete ${w.name}?`, `The world goes to the ${BIN}, so you can still get it back from there.`, "Delete"))) return;
   try {
     await invoke("delete_world", { instance: ins.id, id: w.id });
-    toast(`${w.id} is in the ${BIN}.`);
+    toast(`${w.name} is in the ${BIN}.`);
   } catch (err) {
     fail(err);
   }
@@ -3959,16 +4445,17 @@ function renderShare(box) {
   box.replaceChildren(h("div", { class: "share" },
     h("div", { class: "share-icon", "aria-hidden": "true" }, icon("share")),
     h("h3", {}, `Share ${inst.name}`),
-    h("p", { class: "lede" }, `Saves this version as a .mrpack file in your Downloads: ${versionLine(inst)}${mods ? `, with its ${mods} mod${mods === 1 ? "" : "s"}` : ""}. Send the file to a friend; in the Anti Horizon Launcher they press Import .mrpack on the Play page (the Modrinth app opens it too) and get the same game.`),
+    h("p", { class: "lede" }, `Saves this version as a .mrpack file in your Downloads: ${versionLine(inst)}${mods ? `, with its ${mods} mod${mods === 1 ? "" : "s"}` : ""}. Send the file to a friend; in the Anti Horizon Launcher they open it under Versions, Bring one in (the Modrinth app opens it too) and get the same game.`),
     h("label", { class: "check" }, h("input", { type: "checkbox", checked: ins.exportConfig, onchange: (ev) => (ins.exportConfig = ev.target.checked) }),
       h("span", {}, "Include settings: the config folder, video options and server list")),
     h("p", { class: "share-note" }, "Some mods keep passwords or sign-ins in the config folder, and your friend would see your servers. Untick it if you're not sure."),
     h("button", { class: "btn btn-gold btn-lg", disabled: ins.exporting, onclick: () => exportPack(box) }, icon("download"), ins.exporting ? "Saving" : "Export .mrpack"),
-    h("p", { class: "share-note" }, "Worlds aren't included. Mods from Modrinth are listed by their download link; anything else goes inside the file."),
+    h("p", { class: "share-note" }, "Worlds aren't included. Mods from Modrinth are listed by their download link, so this needs the internet; anything else goes inside the file."),
     shareCodeBox(box)));
 }
 
 async function exportPack(box) {
+  const id = ins.id;
   ins.exporting = true;
   renderShare(box);
   try {
@@ -3977,6 +4464,7 @@ async function exportPack(box) {
   } catch (err) {
     fail(err);
   }
+  if (ins.id !== id) return; // another version's window is open now
   ins.exporting = false;
   if (ins.tab === "share") renderShare(box);
 }
@@ -4077,7 +4565,9 @@ const activeCape = (p) => p?.capes.find((c) => c.active)?.id || "";
 const capeChanged = () => !!skin.profile && skin.cape !== activeCape(skin.profile);
 const mcCape = () => skin.profile?.capes.find((c) => c.id === skin.cape);
 /** A look for the 3D character: with no Anti Horizon cape on, your Minecraft cape shows, as it does in game. */
-const dressed = (look) => ({ ...look, minecraft: look.cape ? "" : mcCape()?.picture || "" });
+/** For the character: a piece this launcher doesn't know yet can't be drawn, but it stays in what's saved. */
+const known = (look) => Object.fromEntries(Object.entries(look).map(([k, id]) => [k, !cos.catalog?.[k] || cos.catalog[k].some((c) => c.id === id) ? id : null]));
+const dressed = (look) => ({ ...known(look), minecraft: look.cape ? "" : mcCape()?.picture || "" });
 
 /** What you're trying on (or have on already): the skin, its arms, and the cosmetics. */
 const trying = () => ({ url: skin.url || cos.skin, slim: skin.url ? skin.variant === "slim" : cos.slim });
@@ -4126,7 +4616,7 @@ async function loadWardrobe() {
   if (mine.status === "fulfilled") {
     const l = mine.value.look;
     Object.assign(cos, { name: mine.value.name, saved: presetLook(l), owned: Array.isArray(mine.value.owned) ? mine.value.owned : [], store: mine.value.store || null });
-    cos.error = mine.value.problem ? `Your purchases can't show: ${mine.value.problem}` : "";
+    cos.error = mine.value.problem || "";
   } else {
     cos.name = state.accounts.find((a) => a.selected)?.name || null;
     cos.error = who ? String(mine.reason) : "";
@@ -4196,6 +4686,8 @@ function pickCape(id) {
 }
 
 async function saveWardrobe() {
+  // Only a skin or cape that fails now holds the rest back, not an old message (a profile that couldn't be looked up).
+  skin.error = "";
   await saveAccount();
   if (lookChanged() && !skin.error) await saveCosmetics();
 }
@@ -4305,7 +4797,8 @@ function capesPane() {
 /** Wings or hats: a card each, grouped by collection. */
 function shelfPane() {
   const kind = cos.tab;
-  const all = cos.catalog[kind] || [];
+  // A piece made for someone (Mini Wylor) is only shown to who has it.
+  const all = (cos.catalog[kind] || []).filter((c) => !c.gift || cosWearable(kind, c.id));
   if (!all.length) return [empty("This shelf couldn't be loaded. Restarting the launcher usually fixes it.")];
   const sets = [...new Set(all.map((c) => c.set).filter(Boolean))];
   if (cosSet[kind] && !sets.includes(cosSet[kind])) cosSet[kind] = null;
@@ -4334,7 +4827,7 @@ function shelfPane() {
 function emotesPane() {
   const now = you.viewer?.playing();
   return [
-    h("p", { class: "cos-note" }, "Free for everyone. In game, hold G and point at one; others with the Anti-Horizon client on the server see it."),
+    h("p", { class: "cos-note" }, "Free for everyone. In game, hold the emote key and point at one; others with the Anti-Horizon client on the server see it."),
     h("div", { class: "emote-grid" }, ...(cos.emotes || []).map((e) => h("button", {
       class: now === e ? "emote-card is-playing" : "emote-card", type: "button", "data-f": `emote ${e.id || e.name}`, "aria-pressed": String(now === e),
       onclick: () => { you.viewer?.play(e); renderWardrobe(); },
@@ -4350,7 +4843,8 @@ const skin = {
   tab: "default", defaults: null, packs: [], picked: "", fromUpload: false, keep: true,
 };
 
-const ascii = (s) => s.replace(/[^\x20-\x7E]/g, "_");
+// A name travels in a header, which only takes plain letters: the rest goes as %-codes, and the Rust side turns it back.
+const inHeader = (s) => encodeURIComponent(s.toWellFormed());
 
 function skinPane() {
   if (!signedInAs()) return [empty("Skins belong to your Microsoft account. Sign in to change yours.", "Sign in", addAccount)];
@@ -4402,7 +4896,9 @@ async function choose(dataUrl, variant, name, fromUpload = false) {
   skin.bytes = dataUrlBytes(dataUrl);
   skin.picked = name;
   skin.fromUpload = fromUpload;
-  skin.variant = variant || ((await slimOf(dataUrl)) ? "slim" : "classic");
+  const arms = variant || ((await slimOf(dataUrl)) ? "slim" : "classic");
+  if (skin.url !== dataUrl) return; // another one was picked meanwhile
+  skin.variant = arms;
   skin.error = "";
   mirror();
   renderWardrobe();
@@ -4438,6 +4934,9 @@ async function pickSkin(ev) {
   ev.target.value = "";
   if (!file) return;
   const url = await new Promise((resolve) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(file); });
+  const img = await loadImage(url).catch(() => null);
+  if (!img || file.type !== "image/png") return toast("That isn't a PNG picture.", "bad");
+  if (img.width !== 64 || (img.height !== 64 && img.height !== 32)) return toast(`That picture is ${img.width} by ${img.height}. A skin is 64 by 64 pixels.`, "bad");
   await choose(url, "", file.name.replace(/\.png$/i, ""), true);
 }
 
@@ -4462,6 +4961,7 @@ async function wearing(p) {
   mirror();
   state.face = p.skin ? await faceOf(p.skin) : "";
   renderWho();
+  renderAcctMenu();
 }
 
 /** Runs something that changes the account's skin or cape, with the buttons held meanwhile. */
@@ -4484,7 +4984,7 @@ async function saveSkin() {
   await skinDo(async () => {
     const keep = skin.fromUpload && skin.keep ? { pack: "My skins", name: skin.picked || "Skin" } : null;
     const p = await invoke("upload_skin", bytes, { headers: { "x-variant": skin.variant } });
-    if (keep) skin.packs = await invoke("add_to_library", bytes, { headers: { "x-pack": keep.pack, "x-name": ascii(keep.name) } }).catch(() => skin.packs);
+    if (keep) skin.packs = await invoke("add_to_library", bytes, { headers: { "x-pack": inHeader(keep.pack), "x-name": inHeader(keep.name) } }).catch(() => skin.packs);
     await wearing(p);
     toast("Skin saved. It shows in game the next time you join a world or server.", "good");
   });
@@ -4514,7 +5014,7 @@ async function importSkinPack(ev) {
   ev.target.value = "";
   if (!file) return;
   try {
-    skin.packs = await invoke("import_skin_pack", new Uint8Array(await file.arrayBuffer()), { headers: { "x-name": ascii(file.name.replace(/\.zip$/i, "")) } });
+    skin.packs = await invoke("import_skin_pack", new Uint8Array(await file.arrayBuffer()), { headers: { "x-name": inHeader(file.name.replace(/\.zip$/i, "")) } });
     toast(`Added ${file.name.replace(/\.zip$/i, "")} to your skin packs.`, "good");
   } catch (err) {
     fail(err);
@@ -4523,6 +5023,7 @@ async function importSkinPack(ev) {
 }
 
 async function deleteLibSkin(p, s) {
+  if (!(await ask(`Remove ${s.name}?`, `The picture goes to the ${BIN}. If you're wearing it, it stays on your account.`, "Remove"))) return;
   try {
     skin.packs = await invoke("delete_library_skin", { pack: p.name, id: s.id });
   } catch (err) {
@@ -4588,10 +5089,20 @@ async function drawSkin(canvas, url, slim) {
     part(bx, by, w, ht, dx, dy, flip);
     if (ox !== null && !old) part(ox, oy, w, ht, dx, dy, flip);
   }
-  part(40, 8, 8, 8, 4, 0);
+  if (hatOn(img)) part(40, 8, 8, 8, 4, 0);
 }
 
 /** The head of a skin (face and hat), as a small picture for the account button. */
+/** Old skins (64 by 32) often have their whole hat part painted over, black mostly. The game then leaves the hat off. */
+function hatOn(img) {
+  if (img.height !== 32) return true;
+  const c = document.createElement("canvas");
+  c.width = c.height = 32;
+  const g = c.getContext("2d");
+  g.drawImage(img, 32, 0, 32, 32, 0, 0, 32, 32);
+  return g.getImageData(0, 0, 32, 32).data.some((v, i) => i % 4 === 3 && v < 128);
+}
+
 async function faceOf(url) {
   try {
     const img = await loadImage(url);
@@ -4600,7 +5111,7 @@ async function faceOf(url) {
     const g = c.getContext("2d");
     g.imageSmoothingEnabled = false;
     g.drawImage(img, 8, 8, 8, 8, 0, 0, 64, 64);
-    g.drawImage(img, 40, 8, 8, 8, 0, 0, 64, 64);
+    if (hatOn(img)) g.drawImage(img, 40, 8, 8, 8, 0, 0, 64, 64);
     return c.toDataURL();
   } catch {
     return "";
@@ -4640,7 +5151,7 @@ async function renderOptions(box) {
     invoke("list_sets", { instance: ins.id }).catch(() => []),
     invoke("waiting_list", { instance: ins.id }).catch(() => []),
   ]);
-  if (ins.tab !== "options") return;
+  if (ins.tab !== "options" || !inst || ins.id !== inst.id) return;
   const parts = [lookSection(inst)];
 
   // Memory: the instance's own amount, or the Settings one, with a suggestion from its mods.
@@ -4651,10 +5162,18 @@ async function renderOptions(box) {
     const out = h("output", {}, gb(own ? advice.current : advice.default));
     const slider = h("input", {
       type: "range", min: "1024", max: String(max), step: "512", value: String(own ? advice.current : advice.default), disabled: !own, "aria-label": "Memory for this version",
-      oninput: (ev) => { out.textContent = gb(Number(ev.target.value)); },
+      oninput: (ev) => {
+        out.textContent = gb(Number(ev.target.value));
+        use.disabled = Number(ev.target.value) === advice.recommended;
+      },
       onchange: (ev) => invoke("set_instance_memory", { instance: ins.id, memoryMb: Number(ev.target.value) }).then(() => toast(`${inst.name} gets ${gb(Number(ev.target.value))}.`)).catch(fail),
     });
     const why = [`${advice.mods} mod${advice.mods === 1 ? "" : "s"}`, advice.shaders ? "shader packs" : "", advice.system ? `${Math.round(advice.system / 1024)} GB in this PC` : ""].filter(Boolean).join(", ");
+    const use = h("button", { class: "btn-text", type: "button", disabled: own && advice.current === advice.recommended,
+      onclick: async () => {
+        try { await invoke("set_instance_memory", { instance: ins.id, memoryMb: advice.recommended }); toast(`${inst.name} gets ${gb(advice.recommended)}.`); } catch (err) { fail(err); }
+        renderOptions(box);
+      } }, "Use this");
     parts.push(h("section", { class: "opt" },
       h("div", { class: "opt-head" }, h("h3", {}, "Memory"),
         h("label", { class: "switch", title: "Its own amount" },
@@ -4668,11 +5187,7 @@ async function renderOptions(box) {
       h("div", { class: "range" }, slider, out),
       h("div", { class: "opt-tip" },
         h("span", {}, `Suggested: ${gb(advice.recommended)}`, h("small", {}, ` for ${why}`)),
-        h("button", { class: "btn-text", type: "button", disabled: own && advice.current === advice.recommended,
-          onclick: async () => {
-            try { await invoke("set_instance_memory", { instance: ins.id, memoryMb: advice.recommended }); toast(`${inst.name} gets ${gb(advice.recommended)}.`); } catch (err) { fail(err); }
-            renderOptions(box);
-          } }, "Use this"))));
+        use)));
   }
 
   // Mod sets: groups of mods switched on together.
@@ -4684,12 +5199,12 @@ async function renderOptions(box) {
       h("button", { class: "btn btn-line", disabled: s.active, onclick: () => applySet(s, box) }, s.active ? "Switched on" : "Switch to this"),
       h("button", { class: "tool", title: "Save the mods on now into this set", "aria-label": `Update ${s.name}`, onclick: () => saveSet(s.name, box) }, icon("download")),
       h("button", { class: "tool tool-bad", title: "Delete set", "aria-label": `Delete ${s.name}`, onclick: () => deleteSet(s, box) }, icon("trash")))));
-  const nameInput = h("input", { placeholder: "PvP, Building, Recording...", maxlength: "32", "aria-label": "New set name" });
+  const nameInput = h("input", { id: "opt-set", placeholder: "PvP, Building, Recording...", maxlength: "32", "aria-label": "New set name" });
   parts.push(h("section", { class: "opt" },
     h("div", { class: "opt-head" }, h("h3", {}, "Mod sets")),
     h("p", { class: "opt-note" }, "Save the mods switched on now as a set, then switch between sets in one click: the set's mods go on and the rest go off. Nothing is deleted."),
     setRows.length ? h("div", { class: "ilist" }, ...setRows) : null,
-    h("form", { class: "opt-form", onsubmit: (ev) => { ev.preventDefault(); if (nameInput.value.trim()) saveSet(nameInput.value, box); } },
+    h("form", { class: "opt-form", onsubmit: (ev) => { ev.preventDefault(); const name = nameInput.value.trim(); nameInput.value = ""; if (name) saveSet(name, box); } },
       nameInput, h("button", { class: "btn btn-line", type: "submit" }, icon("plus"), "Save as a set"))));
 
   // Modpack: where it came from and whether it has an update.
@@ -4702,10 +5217,24 @@ async function renderOptions(box) {
       pack.newer ? h("p", { class: "opt-note" }, "Your worlds are backed up first. Mods you added yourself, mods you switched off, your video settings and your server list stay as they are.") : null));
   }
   if (inst && !inst.dev) parts.push(moveSection(inst, waiting, box));
+  // A name you're in the middle of typing stays when something else on the tab changes.
+  const typed = box.dataset.options === inst.id ? ["opt-name", "opt-set"].map((id) => $(`#${id}`, box)).filter((i) => i && (i.value !== i.defaultValue || i === document.activeElement))
+    .map((i) => ({ id: i.id, value: i.value, at: i === document.activeElement ? [i.selectionStart, i.selectionEnd] : null })) : [];
+  box.dataset.options = inst.id;
   box.replaceChildren(h("div", { class: "opts" }, ...parts));
+  for (const t of typed) {
+    const i = $(`#${t.id}`, box);
+    i.value = t.value;
+    if (t.at) {
+      i.focus();
+      i.setSelectionRange(...t.at);
+    }
+  }
 }
 
 async function saveSet(name, box) {
+  const sets = await invoke("list_sets", { instance: ins.id }).catch(() => []);
+  if (sets.some((s) => s.name === name.trim()) && !(await ask(`Replace ${name.trim()}?`, "There's a set with that name already. It's changed to the mods that are on now.", "Replace"))) return;
   try {
     await invoke("save_set", { instance: ins.id, name: name.trim() });
     toast(`Saved ${name.trim()}.`);
@@ -4749,16 +5278,18 @@ async function loadPackStatus() {
 }
 
 async function updatePack(box) {
+  const id = ins.id;
   ins.packUpdating = true;
   renderInst();
   try {
-    const result = await invoke("pack_update", { instance: ins.id });
-    toast(`${result.instance.name} is on the newest version.`, "good");
+    const result = await invoke("pack_update", { instance: id });
+    toast(`${result.instance.name} is on the newest version. Your mod settings from before are in its config-before-update folder.`, "good");
     if (result.skipped?.length) toast(`Couldn't download ${result.skipped.length} file${result.skipped.length === 1 ? "" : "s"} (the authors only allow CurseForge's own app).`);
     await refresh();
   } catch (err) {
     fail(err);
   }
+  if (ins.id !== id) return;
   ins.packUpdating = false;
   await loadInstContent();
   await loadPackStatus();
@@ -4799,28 +5330,31 @@ async function backupList(w, box) {
     h("button", { class: "btn-text", onclick: () => restoreBackup(w, b, box) }, "Restore"),
     h("button", { class: "tool tool-bad", title: "Delete backup", "aria-label": "Delete backup", onclick: () => deleteBackup(w, b, box) }, icon("trash"))));
   return h("div", { class: "backups" },
-    rows.length ? h("div", { class: "blist" }, ...rows) : h("p", { class: "opt-note" }, "No backups of this world yet. The launcher makes one on its own before mods change, for worlds you've played since."),
-    h("button", { class: "btn btn-line", disabled: !!ins.backingUp, onclick: () => backupNow(w, box) }, icon("history"), ins.backingUp ? "Backing up" : "Back up now"));
+    rows.length ? h("div", { class: "blist" }, ...rows) : h("p", { class: "opt-note" }, "No backups of this world yet. The launcher makes one on its own before mods change, for worlds you've played since. Worlds over 3 GB only when you press the button."),
+    w.gone ? null : h("button", { class: "btn btn-line", disabled: !!ins.backingUp, onclick: () => backupNow(w, box) }, icon("history"), ins.backingUp ? "Backing up" : "Back up now"));
 }
 
 async function backupNow(w, box) {
+  const id = ins.id;
   ins.backingUp = true;
   renderWorlds(box);
   try {
-    await invoke("backup_world", { instance: ins.id, world: w.id });
-    toast(`Backed up ${w.id}.`, "good");
+    const made = await invoke("backup_world", { instance: id, world: w.id });
+    if (made.skipped) toast(`Backed up ${w.name}, but ${plural(made.skipped, "file")} couldn't be read and ${made.skipped === 1 ? "isn't" : "aren't"} in it. Close anything using the world and back it up again.`, "bad");
+    else toast(`Backed up ${w.name}.`, "good");
   } catch (err) {
     fail(err);
   }
+  if (ins.id !== id) return;
   ins.backingUp = false;
   renderWorlds(box);
 }
 
 async function restoreBackup(w, b, box) {
-  if (!(await ask(`Restore ${w.id}?`, `The world goes back to how it was ${whenAgo(b.created)}. The world as it is now is backed up first, so you can undo this.`, "Restore"))) return;
+  if (!(await ask(`Restore ${w.name}?`, w.gone ? "The deleted world comes back as it was in this backup." : `The world goes back to how it was ${whenAgo(b.created)}. The world as it is now is backed up first, so you can undo this.`, "Restore"))) return;
   try {
     await invoke("restore_backup", { instance: ins.id, world: w.id, file: b.file });
-    toast(`${w.id} is back to ${whenAgo(b.created)}.`, "good");
+    toast(`${w.name} is back to ${whenAgo(b.created)}.`, "good");
   } catch (err) {
     fail(err);
   }
@@ -4839,27 +5373,36 @@ async function deleteBackup(w, b, box) {
 
 // ---- Share with a code, and joining with one
 
+/** What a share code would have in it now: after a change, the old code isn't shown any more. */
+const shareSig = () => ins.items.map((x) => `${x.kind}/${x.file}`).sort().join("|");
+
 function shareCodeBox(box) {
+  if (ins.shareCode && ins.shareCode.sig !== shareSig()) ins.shareCode = null;
   const made = ins.shareCode;
   return h("div", { class: "share-code" },
     h("h4", {}, "Or share a code"),
-    h("p", { class: "lede" }, "Makes a 6-letter code your friend types on the Play page (Join with a code). They get the same version, loader and the mods, resource packs and shaders Modrinth has. It works for 7 days."),
+    h("p", { class: "lede" }, "Makes a 6-letter code your friend types under Versions, Bring one in. They get the same version, loader and the mods, resource packs and shaders Modrinth has. It works for 7 days."),
     made
       ? h("div", { class: "code-made" },
           h("span", { class: "code" }, `${made.code.slice(0, 3)} ${made.code.slice(3)}`),
-          h("button", { class: "btn btn-line", onclick: () => navigator.clipboard.writeText(made.code).then(() => toast("Code copied.")) }, icon("copy"), "Copy"),
-          made.leftOut?.length ? h("p", { class: "share-note" }, `Not in the code (Modrinth doesn't have them): ${made.leftOut.join(", ")}. Export a .mrpack to share those too.`) : null)
+          h("button", { class: "btn btn-line", onclick: () => navigator.clipboard.writeText(made.code).then(() => toast("Code copied."), () => toast("It couldn't be copied. Type it over instead.", "bad")) }, icon("copy"), "Copy"),
+          made.leftOut?.length ? h("p", { class: "share-note" }, `Not in the code: ${made.leftOut.join(", ")}. Files Modrinth doesn't have can be shared with Export .mrpack.`) : null)
       : h("button", { class: "btn btn-line", disabled: !!ins.sharing, onclick: () => makeCode(box) }, icon("key"), ins.sharing ? "Making a code" : "Get a share code"));
 }
 
 async function makeCode(box) {
+  const id = ins.id;
   ins.sharing = true;
+  const sig = shareSig();
   renderShare(box);
+  let made = null;
   try {
-    ins.shareCode = await invoke("share_create", { instance: ins.id });
+    made = await invoke("share_create", { instance: id });
   } catch (err) {
     fail(err);
   }
+  if (ins.id !== id) return; // the code belongs to the version it was made from
+  if (made) ins.shareCode = { ...made, sig };
   ins.sharing = false;
   if (ins.tab === "share") renderShare(box);
 }
@@ -4870,14 +5413,18 @@ function openCodeDialog() {
   $("#dlg-code").showModal();
 }
 
+let codeTurn = 0; // only the code typed last is answered
+
 async function lookUpCode(ev) {
   ev.preventDefault();
+  const turn = ++codeTurn;
   const code = $("#code-input").value.replace(/[^a-z0-9]/gi, "").toUpperCase();
   const out = $("#code-found");
   if (code.length !== 6) return out.replaceChildren(h("p", { class: "form-error" }, "A code has 6 letters and numbers."));
   out.replaceChildren(h("p", { class: "wait" }, h("span", { class: "spinner", "aria-hidden": "true" }), "Looking it up"));
   try {
     const s = await invoke("share_lookup", { code });
+    if (turn !== codeTurn) return;
     const loader = { fabric: "Fabric", quilt: "Quilt", forge: "Forge", neoforge: "NeoForge", vanilla: "Vanilla" }[s.loader] || s.loader;
     out.replaceChildren(
       h("div", { class: "code-preview" },
@@ -4885,7 +5432,7 @@ async function lookUpCode(ev) {
         h("span", {}, `Minecraft ${s.version}, ${loader}, ${s.files} file${s.files === 1 ? "" : "s"} from Modrinth${s.from ? `, shared by ${s.from}` : ""}`)),
       h("button", { class: "btn btn-gold", onclick: () => joinCode(code) }, icon("plus"), "Add this version"));
   } catch (err) {
-    out.replaceChildren(h("p", { class: "form-error" }, String(err)));
+    if (turn === codeTurn) out.replaceChildren(h("p", { class: "form-error" }, String(err)));
   }
 }
 
@@ -4900,6 +5447,11 @@ async function joinCode(code) {
     toast(`${result.instance.name} is ready. Press Play.`, "good");
   } catch (err) {
     fail(err);
+    // The code is still there to try again.
+    if (!document.querySelector("dialog[open]")) {
+      openCodeDialog();
+      $("#code-input").value = code;
+    }
   }
 }
 
@@ -4913,7 +5465,8 @@ async function renderShots() {
   try {
     shots.list = await invoke("list_screenshots");
   } catch (err) {
-    fail(err);
+    if (state.view === "shots") $("#shots").replaceChildren(empty(`Your screenshots couldn't be read: ${err}`, "Try again", renderShots));
+    return;
   }
   if (state.view !== "shots") return;
   const box = $("#shots");
@@ -4936,6 +5489,7 @@ async function renderShots() {
     h("figcaption", {},
       h("span", { class: "shot-meta" }, h("strong", {}, s.instance_name), h("span", {}, whenAgo(s.modified))),
       h("span", { class: "shot-tools" },
+        h("button", { class: "tool", title: "Frame it to share", "aria-label": "Frame it to share", onclick: () => openFrame(s) }, icon("frame")),
         h("button", { class: "tool", title: "Copy", "aria-label": "Copy picture", onclick: () => copyShot(s) }, icon("copy")),
         h("button", { class: "tool", title: `Show in ${FILES}`, "aria-label": `Show in ${FILES}`, onclick: () => invoke("reveal_screenshot", { instance: s.instance, file: s.file }).catch(fail) }, icon("folder")),
         h("button", { class: "tool tool-bad", title: "Delete", "aria-label": "Delete", onclick: () => deleteShot(s) }, icon("trash")))))));
@@ -4955,6 +5509,130 @@ async function copyShot(s) {
   } catch (err) {
     fail(`Couldn't copy it (${err.message || err}).`);
   }
+}
+
+// A frame to share a screenshot in: a dark strip under it with your name and pet on the left, the logo on the right.
+// The picture itself is never covered. Saving makes a new file next to the screenshot.
+const frame = { shot: null, picture: null, pet: null, petName: "", logo: null, ticket: 0, on: { name: true, pet: true, logo: true } };
+
+async function openFrame(s) {
+  const ticket = ++frame.ticket, err = $("#frame-error");
+  frame.picture?.close();
+  Object.assign(frame, { shot: s, picture: null, pet: null, petName: "" });
+  err.hidden = true;
+  drawFrame();
+  $("#dlg-frame").showModal();
+  try {
+    const picture = await createImageBitmap(await (await fetch(shotUrl(s))).blob());
+    if (ticket !== frame.ticket) return picture.close();
+    frame.picture = picture;
+    frame.logo ||= await loadImage("img/logo-white.svg").catch(() => null);
+    await document.fonts.load('600 40px "AH Title"');
+    drawFrame();
+    // The pet you wear: the wardrobe knows it once it has loaded.
+    const known = cos.loaded && cos.who === signedInAs();
+    const [catalog, id] = await Promise.all([
+      cos.catalog || fetch("cosmetics/catalog.json").then((r) => r.json()),
+      known ? cos.saved?.pet : invoke("cosmetics_get").then((m) => m.look?.pet, () => null),
+    ]);
+    const pet = catalog.pet?.find((c) => c.id === id);
+    const img = pet ? await loadImage(`cosmetics/thumb/pet-${id}.png`).catch(() => null) : null;
+    if (ticket !== frame.ticket) return;
+    frame.pet = img;
+    frame.petName = img ? pet.name : "";
+  } catch (e) {
+    if (ticket !== frame.ticket) return;
+    if (!frame.picture) {
+      err.textContent = `That screenshot couldn't be opened (${e.message || e}).`;
+      err.hidden = false;
+    }
+  }
+  drawFrame();
+}
+
+function drawFrame() {
+  const c = $("#frame-canvas"), g = c.getContext("2d"), pic = frame.picture;
+  const name = state.accounts?.find((a) => a.selected)?.name || "";
+  const has = { name: !!name, pet: !!frame.pet, logo: !!frame.logo };
+  for (const b of $$("[data-frame]")) {
+    const k = b.dataset.frame;
+    b.disabled = !has[k];
+    b.setAttribute("aria-pressed", String(has[k] && frame.on[k]));
+    b.title = has[k] || !pic ? "" : k === "name" ? "Sign in to put your name on it" : k === "pet" ? "Wear a pet to put it on the frame" : "";
+  }
+  $("#frame-save").disabled = $("#frame-copy").disabled = !pic;
+  if (!pic) {
+    c.width = 1280;
+    c.height = 720;
+    g.fillStyle = "#c9c2b4";
+    g.font = '500 28px "AH Sans", sans-serif';
+    g.textAlign = "center";
+    return g.fillText("Opening your screenshot", 640, 360);
+  }
+  // Everything is measured from the picture, so a 4K screenshot and a small window's look the same.
+  const u = Math.max(360, Math.min(pic.width, pic.height * 16 / 9)) / 100, edge = Math.round(u * 1.2);
+  const show = { name: has.name && frame.on.name, pet: has.pet && frame.on.pet, logo: has.logo && frame.on.logo };
+  const strip = show.name || show.pet || show.logo ? Math.round(u * 9) : edge;
+  c.width = pic.width + edge * 2;
+  c.height = pic.height + edge + strip;
+  g.fillStyle = "#0b0c12";
+  g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(pic, edge, edge);
+  const mid = edge + pic.height + strip / 2, room = c.width - edge * 2;
+  g.textBaseline = "middle";
+  let right = c.width - edge - u;
+  if (show.logo) {
+    const size = u * 5;
+    g.font = `600 ${u * 2.5}px "AH Title", sans-serif`;
+    const word = "Anti Horizon", w = g.measureText(word).width, narrow = room < w + size + u * 34;
+    g.fillStyle = "#f3efe6";
+    g.textAlign = "right";
+    if (!narrow) g.fillText(word, right, mid);
+    right -= (narrow ? 0 : w + u) + size;
+    g.drawImage(frame.logo, right, mid - size / 2, size, size);
+  }
+  let x = edge + u;
+  if (show.pet) {
+    const size = u * 7.6;
+    g.drawImage(frame.pet, x, mid - size / 2, size, size);
+    x += size + u;
+  }
+  g.textAlign = "left";
+  const space = right - x - u * 2, two = show.name && show.pet;
+  if (show.name) {
+    g.fillStyle = "#f3efe6";
+    g.font = `600 ${u * 3}px "AH Title", sans-serif`;
+    g.fillText(name, x, two ? mid - u * 1.3 : mid, space);
+  }
+  if (show.pet) {
+    g.fillStyle = "#c9c2b4";
+    g.font = `400 ${u * 1.8}px "AH Sans", sans-serif`;
+    g.fillText(two ? `with ${frame.petName}` : frame.petName, x, two ? mid + u * 1.9 : mid, space);
+  }
+}
+
+async function shareFrame(save) {
+  const btn = $(save ? "#frame-save" : "#frame-copy"), err = $("#frame-error"), c = $("#frame-canvas"), s = frame.shot;
+  btn.disabled = true;
+  err.hidden = true;
+  try {
+    if (save) {
+      const src = c.toDataURL("image/jpeg", 0.93);
+      const file = await invoke("save_framed_screenshot", { instance: s.instance, file: s.file, data: src.slice(src.indexOf(",") + 1) });
+      $("#dlg-frame").close();
+      toast(`Saved as ${file}`, "good");
+      renderShots();
+    } else {
+      const png = await new Promise((done) => c.toBlob(done, "image/png"));
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      toast("Copied. Paste it into Discord or anywhere.");
+    }
+  } catch (e) {
+    err.textContent = `That didn't work (${e.message || e}).`;
+    err.hidden = false;
+  }
+  btn.disabled = false;
 }
 
 /** The clipboard takes PNG only: a JPEG goes through a canvas first. */
@@ -4990,7 +5668,7 @@ async function renderStorage() {
     return box.replaceChildren(h("p", { class: "form-error" }, String(err)));
   }
   const shared = u.versions + u.libraries + u.assets + u.java;
-  const top = u.instances.slice(0, 8);
+  const top = state.allStorage ? u.instances : u.instances.slice(0, 8);
   const most = Math.max(1, ...top.map((i) => i.total), shared);
   const bar = (n) => h("span", { class: "sbar" }, h("i", { style: `width:${Math.max(1, Math.round((n / most) * 100))}%` }));
   const detail = (i) => [["mods", i.mods], ["worlds", i.worlds], ["backups", i.backups], ["screenshots", i.screenshots], ["logs", i.logs]]
@@ -5011,11 +5689,12 @@ async function renderStorage() {
     h("div", { class: "sused" },
       ...top.map((i) => h("div", { class: "srow" }, h("span", { class: "sname" }, i.name), bar(i.total), h("span", { class: "ssize" }, size(i.total)),
         h("span", { class: "sdetail" }, detail(i)))),
+      top.length < u.instances.length ? h("button", { class: "btn-text", type: "button", onclick: () => { state.allStorage = true; renderStorage(); } }, `Show all ${u.instances.length} versions`) : null,
       h("div", { class: "srow" }, h("span", { class: "sname" }, "Shared game files"), bar(shared), h("span", { class: "ssize" }, size(shared)),
         h("span", { class: "sdetail" }, `versions ${size(u.versions)}, libraries ${size(u.libraries)}, sounds and textures ${size(u.assets)}, Java ${size(u.java)}`))),
     clean("logs", "Old logs and crash reports", u.logs, "Every version's logs except the newest one. Crash reports go too."),
     clean("cache", "Download cache", u.cache, "Modpack downloads and lists the launcher fetches again when it needs them."),
-    clean("versions", `Game files you don't use any more${u.unused.length ? ` (${u.unused.length})` : ""}`, u.unusedSize, u.unused.length ? u.unused.slice(0, 6).join(", ") + (u.unused.length > 6 ? "..." : "") : "Everything here is in use."));
+    clean("versions", `Game files you don't use any more${u.unused.length ? ` (${u.unused.length})` : ""}`, u.unusedSize, u.unused.length ? u.unused.slice(0, 6).join(", ") + (u.unused.length > 6 ? "..." : "") : u.unusedSize ? "Sounds, textures and Java from versions you had before." : "Everything here is in use."));
 }
 
 init();

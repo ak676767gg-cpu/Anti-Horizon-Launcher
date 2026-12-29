@@ -47,20 +47,36 @@ mod windows_media {
 
     /// "Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "MSEdge", a Firefox hash: a name people know.
     fn app_name(id: &str) -> String {
-        let id = id.rsplit('!').next().unwrap_or(id);
+        // A Store app is "Publisher.Name_hash!App": what's after the "!" often says nothing, so then the name before it.
+        let id = match id.rsplit_once('!') {
+            Some((family, app)) if app.eq_ignore_ascii_case("app") => family.split('_').next().and_then(|n| n.split('.').nth(1)).unwrap_or(""),
+            Some((_, app)) => app,
+            None => id,
+        };
         let base = id.trim_end_matches(".exe").trim_end_matches(".EXE");
         match base.to_lowercase().as_str() {
             "spotify" => "Spotify".into(),
             "chrome" => "Chrome".into(),
-            "msedge" | "microsoftedge" | "app" => "Edge".into(),
+            "msedge" | "microsoftedge" => "Edge".into(),
+            "applemusicwin" | "applemusic" => "Apple Music".into(),
             "308046b0af4a39cb" | "firefox" => "Firefox".into(),
             "opera" => "Opera".into(),
             "brave" => "Brave".into(),
             "vlc" => "VLC".into(),
-            "microsoft.zunemusic_8wekyb3d8bbwe" | "zunemusic" => "Media Player".into(),
+            "microsoft.zunemusic_8wekyb3d8bbwe" | "microsoft.zunemusic" | "zunemusic" => "Media Player".into(),
             _ if base.len() > 24 || base.is_empty() => String::new(),
             _ => base.to_string(),
         }
+    }
+
+    #[test]
+    fn names_people_know() {
+        assert_eq!(app_name("Spotify.exe"), "Spotify");
+        assert_eq!(app_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify");
+        assert_eq!(app_name("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"), "Apple Music");
+        assert_eq!(app_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "Media Player");
+        assert_eq!(app_name("MSEdge"), "Edge");
+        assert_eq!(app_name("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"), "WhatsAppDesktop");
     }
 
     /// The cover, saved beside the file as now-playing-<hash>.png or .jpg (older ones removed). None if there isn't one.
@@ -98,7 +114,16 @@ mod windows_media {
         Some(name)
     }
 
-    fn describe(dir: &Path, session: &Session, art: &mut (String, Option<String>)) -> Option<Value> {
+    /// The song on now, its cover, the cover before it, and how often to look for a new one still.
+    #[derive(Default)]
+    struct Art {
+        song: String,
+        name: Option<String>,
+        before: Option<String>,
+        looks: u8,
+    }
+
+    fn describe(dir: &Path, session: &Session, art: &mut Art) -> Option<Value> {
         let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
         let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
         let artist = props.Artist().map(|s| s.to_string_lossy()).unwrap_or_default();
@@ -114,7 +139,9 @@ mod windows_media {
                 if let Ok(at) = tl.LastUpdatedTime() {
                     let at_ms = (at.UniversalTime - 116_444_736_000_000_000) / 10_000;
                     if at_ms > 0 && (at_ms as u64) <= now && now - (at_ms as u64) < 6 * 3600 * 1000 {
-                        position += now - at_ms as u64;
+                        // Faster or slower than usual (a podcast at 1.5 times, say).
+                        let rate = session.GetPlaybackInfo().and_then(|i| i.PlaybackRate()).and_then(|r| r.Value()).ok().filter(|r| *r > 0.0 && *r <= 16.0).unwrap_or(1.0);
+                        position += ((now - at_ms as u64) as f64 * rate) as u64;
                     }
                 }
             }
@@ -123,14 +150,25 @@ mod windows_media {
             }
         }
         let key = format!("{title}\u{1}{artist}\u{1}{album}");
-        if key != art.0 {
-            art.0 = key;
-            art.1 = save_art(dir, session);
+        if key != art.song {
+            *art = Art { song: key, before: art.name.take().or(art.before.take()), name: None, looks: 8 };
+        }
+        // Players often name the new song first and its cover a moment later, so it's looked for a few times. Until
+        // then the last song's cover isn't shown for this one, unless that's still what it is at the end (one album).
+        if art.looks > 0 {
+            art.looks -= 1;
+            let got = save_art(dir, session);
+            if got.is_some() && got != art.before {
+                art.looks = 0;
+                art.name = got;
+            } else if art.looks == 0 {
+                art.name = got;
+            }
         }
         let app = session.SourceAppUserModelId().map(|s| app_name(&s.to_string_lossy())).unwrap_or_default();
         Some(json!({
             "title": title, "artist": artist, "album": album, "app": app, "playing": playing,
-            "position": position, "duration": duration, "at": now, "art": art.1,
+            "position": position, "duration": duration, "at": now, "art": art.name,
         }))
     }
 
@@ -142,7 +180,7 @@ mod windows_media {
         // A button pressed before the launcher opened isn't pressed again now.
         let mut done = command(&cmd).map(|c| c.0);
         let mut manager: Option<Manager> = None;
-        let mut art: (String, Option<String>) = (String::new(), None);
+        let mut art = Art::default();
         loop {
             let wanted = age_ms(&want).map(|a| a < 8000).unwrap_or(false);
             if !wanted {

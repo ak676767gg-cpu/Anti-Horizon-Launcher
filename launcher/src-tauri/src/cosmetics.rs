@@ -188,6 +188,10 @@ async fn token(account: &crate::auth::Account, fresh: bool) -> Result<String, Fa
         .send()
         .await
         .map_err(|err| Fail::Offline(format!("Couldn't reach Mojang ({err})")))?;
+    // Only a refused sign-in is about the account; anything else is Mojang having trouble.
+    if !got.status().is_success() && !matches!(got.status().as_u16(), 401 | 403) {
+        return Err(Fail::Offline(format!("Mojang had a problem (HTTP {})", got.status().as_u16())));
+    }
     if !got.status().is_success() {
         return Err(Fail::Refused(format!(
             "Mojang didn't hand over this account's player key (HTTP {}). Sign in to the account again from Accounts.",
@@ -279,7 +283,15 @@ async fn signed(account: &crate::auth::Account, method: reqwest::Method, body: O
 
 /// Any other call to the service as the selected account (friends, presence), signing in again once if needed.
 pub(crate) async fn call(method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let account = crate::auth::account_for_launch().await?;
+    call_as(None, method, path, body).await
+}
+
+/// The same as one account in particular (the one a running game plays as).
+pub(crate) async fn call_as(who: Option<&str>, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let account = match who {
+        Some(uuid) => crate::auth::account_of(uuid).await?,
+        None => crate::auth::account_for_launch().await?,
+    };
     for attempt in 0..2 {
         let t = token(&account, attempt == 1).await.map_err(|f| match f {
             Fail::Offline(m) | Fail::Refused(m) => m,
@@ -325,6 +337,7 @@ pub(crate) async fn fetch_bytes(path: &str) -> Result<Vec<u8>, String> {
 /// change your cosmetics and it can tell friends which server you're on. It's the launcher's own token. Quietly does
 /// nothing when the service can't be reached.
 pub(crate) async fn share_token(account: &crate::auth::Account) {
+    let _ = send_waiting(account).await;
     let Ok(t) = token(account, false).await else { return };
     if !crate::auth::added(&account.uuid) {
         return;
@@ -346,20 +359,101 @@ async fn store_items() -> Value {
 
 /// Tells an open game straight away (the client mod watches this file).
 fn tell_game(uuid: &str, look: &Look) {
+    tell_game_as(uuid, look, false);
+}
+
+/// waiting: the service doesn't have this look yet, so the game shouldn't take the service's older one for it.
+fn tell_game_as(uuid: &str, look: &Look, waiting: bool) {
     let path = crate::platform::home().join(".anti-horizon").join("cosmetics-me.json");
     let mut v = serde_json::to_value(look).unwrap_or_default();
     v["uuid"] = json!(uuid);
+    if waiting {
+        v["waiting"] = json!(true);
+    }
     let _ = write_json(&path, &v);
+}
+
+/// What each account owned when the service last said so, for when it doesn't answer.
+fn owned_file() -> PathBuf {
+    crate::store::root().join("owned.json")
+}
+
+fn owned_before(uuid: &str) -> Value {
+    read_json::<Value>(&owned_file()).and_then(|v| v.get(uuid).cloned()).unwrap_or_else(|| json!([]))
+}
+
+fn remember_owned(uuid: &str, owned: &Value) {
+    if owned_before(uuid) != *owned {
+        let mut all = read_json::<Value>(&owned_file()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        all[uuid] = owned.clone();
+        let _ = write_json(&owned_file(), &all);
+    }
+}
+
+/// Looks saved while the service couldn't be reached, by account: they still have to be sent.
+fn waiting_file() -> PathBuf {
+    crate::store::root().join("looks-to-send.json")
+}
+
+fn waiting() -> HashMap<String, Look> {
+    read_json(&waiting_file()).unwrap_or_default()
+}
+
+fn wait_with(uuid: &str, look: Option<&Look>) {
+    let mut all = waiting();
+    let changed = match look {
+        Some(l) => all.insert(uuid.to_string(), l.clone()).as_ref() != Some(l),
+        None => all.remove(uuid).is_some(),
+    };
+    if changed {
+        let _ = write_json(&waiting_file(), &all);
+    }
+}
+
+/// Sends the look this account saved without the service. None when there's nothing to send, or when it was changed again
+/// since (in the game): then the newer one counts.
+async fn send_waiting(account: &crate::auth::Account) -> Option<Result<(Look, Value), Fail>> {
+    let look = waiting().remove(&account.uuid)?;
+    if here(&account.uuid).is_some_and(|now| now != look) {
+        wait_with(&account.uuid, None);
+        return None;
+    }
+    let sent = signed(account, reqwest::Method::PUT, Some(&look)).await;
+    if !matches!(sent, Err(Fail::Offline(_))) {
+        wait_with(&account.uuid, None);
+        tell_game(&account.uuid, &look);
+    }
+    Some(sent)
 }
 
 /// The selected account's cosmetics. With no account yet, an empty look and no name: the window can still preview.
 #[tauri::command]
 pub async fn cosmetics_get() -> Result<Mine, String> {
-    let Ok(account) = crate::auth::account_for_launch().await else {
-        return Ok(Mine { name: None, problem: None, look: Look::default(), owned: json!([]), store: store_items().await });
+    let (account, offline) = match crate::auth::account_to_play().await {
+        Ok(got) => got,
+        Err(why) => {
+            // There may be an account all the same, whose sign-in ran out.
+            let Some(a) = crate::auth::chosen() else {
+                return Ok(Mine { name: None, problem: None, look: Look::default(), owned: json!([]), store: store_items().await });
+            };
+            return Ok(Mine { look: saved_here(&a.uuid), owned: owned_before(&a.uuid), store: store_items().await, name: Some(a.name), problem: Some(why) });
+        }
     };
+    if offline {
+        let problem = Some("There's no connection. This is what this PC saved last".into());
+        return Ok(Mine { look: saved_here(&account.uuid), owned: owned_before(&account.uuid), store: store_items().await, name: Some(account.name), problem });
+    }
+    let mut dropped = None;
     // From the service when it answers, else what was last saved on this PC.
-    let mine = signed(&account, reqwest::Method::GET, None).await;
+    let mine = match send_waiting(&account).await {
+        Some(Ok(sent)) => Ok(sent),
+        Some(Err(Fail::Offline(why))) => Err(Fail::Offline(why)),
+        Some(Err(Fail::Refused(why))) => {
+            dropped = Some(format!("The look you saved while offline couldn't be worn. {why}"));
+            signed(&account, reqwest::Method::GET, None).await
+        }
+        None => signed(&account, reqwest::Method::GET, None).await,
+    };
     let store = store_items().await;
     let (look, owned, problem) = match mine {
         Ok((look, owned)) => {
@@ -367,21 +461,24 @@ pub async fn cosmetics_get() -> Result<Mine, String> {
             if look != saved_here(&account.uuid) {
                 tell_game(&account.uuid, &look);
             }
-            (look, owned, None)
+            remember_owned(&account.uuid, &owned);
+            (look, owned, dropped)
         }
-        Err(Fail::Refused(why)) => (saved_here(&account.uuid), json!([]), Some(why)),
-        Err(Fail::Offline(why)) => (saved_here(&account.uuid), json!([]), Some(format!("{why}. This is what this PC saved last."))),
+        Err(Fail::Refused(why)) => (saved_here(&account.uuid), owned_before(&account.uuid), Some(why)),
+        Err(Fail::Offline(why)) => (saved_here(&account.uuid), owned_before(&account.uuid), Some(format!("{why}. This is what this PC saved last."))),
     };
     Ok(Mine { name: Some(account.name), problem, look, owned, store })
 }
 
 /// The look last saved on this PC for this account (the file the client mod reads).
 fn saved_here(uuid: &str) -> Look {
+    here(uuid).or_else(|| waiting().remove(uuid)).unwrap_or_default()
+}
+
+/// The same, or None when the file is another account's.
+fn here(uuid: &str) -> Option<Look> {
     let path = crate::platform::home().join(".anti-horizon").join("cosmetics-me.json");
-    read_json::<Value>(&path)
-        .filter(|v| v.get("uuid").and_then(Value::as_str) == Some(uuid))
-        .and_then(|v| serde_json::from_value(v).ok())
-        .unwrap_or_default()
+    read_json::<Value>(&path).filter(|v| v.get("uuid").and_then(Value::as_str) == Some(uuid)).and_then(|v| serde_json::from_value(v).ok())
 }
 
 /// Wears these cosmetics on the selected account.
@@ -397,17 +494,33 @@ pub struct Saved {
 /// writes), and for everyone else once the cosmetics service has it.
 #[tauri::command]
 pub async fn cosmetics_set(look: Look) -> Result<Saved, String> {
-    let account = crate::auth::account_for_launch().await?;
+    let (account, offline) = crate::auth::account_to_play().await?;
     let before = saved_here(&account.uuid);
+    if offline {
+        tell_game_as(&account.uuid, &look, true);
+        wait_with(&account.uuid, Some(&look));
+        let owned = owned_before(&account.uuid);
+        return Ok(Saved { look, shared: false, owned });
+    }
     tell_game(&account.uuid, &look);
     match signed(&account, reqwest::Method::PUT, Some(&look)).await {
-        Ok((saved, owned)) => Ok(Saved { look: saved, shared: true, owned }),
+        Ok((saved, owned)) => {
+            wait_with(&account.uuid, None);
+            remember_owned(&account.uuid, &owned);
+            Ok(Saved { look: saved, shared: true, owned })
+        }
         // Not yours to wear (a paid piece not bought yet): put back what was on.
         Err(Fail::Refused(msg)) => {
             tell_game(&account.uuid, &before);
             Err(msg)
         }
-        Err(Fail::Offline(_)) => Ok(Saved { look, shared: false, owned: json!([]) }),
+        // Sent as soon as the service answers again: when the Wardrobe opens, or with the next Play.
+        Err(Fail::Offline(_)) => {
+            tell_game_as(&account.uuid, &look, true);
+            wait_with(&account.uuid, Some(&look));
+            let owned = owned_before(&account.uuid);
+            Ok(Saved { look, shared: false, owned })
+        }
     }
 }
 

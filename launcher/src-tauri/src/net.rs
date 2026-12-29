@@ -25,7 +25,8 @@ pub fn client() -> &'static reqwest::Client {
             // The development copy also talks to test servers on this PC.
             .https_only(cfg!(not(debug_assertions)))
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(600))
+            // Only silence ends a download: a big file on a slow connection may take as long as it needs.
+            .read_timeout(Duration::from_secs(60))
             .build()
             .expect("HTTP client")
     })
@@ -152,9 +153,34 @@ pub fn present(job: &Job) -> bool {
     }
 }
 
+pub fn sha1_of(path: &std::path::Path) -> std::io::Result<String> {
+    let mut h = Sha1::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
+    Ok(hex(&h.finalize()))
+}
+
+/// Takes away the files that aren't what they should be, so they're downloaded again. Slow: only after a crash.
+pub fn drop_damaged(jobs: &[Job]) {
+    for job in jobs {
+        let Some(want) = &job.sha1 else { continue };
+        if sha1_of(&job.path).is_ok_and(|have| !have.eq_ignore_ascii_case(want)) {
+            let _ = std::fs::remove_file(&job.path);
+        }
+    }
+}
+
+/// A file on its way, gone again if it didn't get there.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Streams to disk through a .part file, hashing as it goes, so even Java's 100 MB modules file never sits in
 /// memory whole.
-async fn fetch_once(job: &Job) -> Result<(), String> {
+async fn fetch_once(job: &Job, part: &PathBuf, got: &mut (Sha1, u64)) -> Result<(), String> {
     let url = secure(&job.url);
     // A library whose list has no hash for it: its server publishes one.
     let want = match &job.sha1 {
@@ -162,43 +188,76 @@ async fn fetch_once(job: &Job) -> Result<(), String> {
         known => known.clone(),
     };
     let most = job.size.unwrap_or(UNSIZED_MAX);
-    let mut resp = client().get(&url).send().await.map_err(|err| why(err, host(&url)))?;
+    // The part an earlier try got is kept: the server is asked for the rest.
+    let mut ask = client().get(&url);
+    if got.1 > 0 {
+        ask = ask.header("Range", format!("bytes={}-", got.1));
+    }
+    let mut resp = ask.send().await.map_err(|err| why(err, host(&url)))?;
+    let goes_on = resp.status().as_u16() == 206
+        && resp.headers().get("content-range").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with(&format!("bytes {}-", got.1)));
+    if !goes_on {
+        let refused = got.1 > 0 && !resp.status().is_success();
+        *got = (Sha1::new(), 0);
+        if refused {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+    }
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
     if let Some(dir) = job.path.parent() {
         tokio::fs::create_dir_all(dir).await.map_err(e)?;
     }
-    let part = PathBuf::from(format!("{}.part", job.path.display()));
-    let mut file = tokio::fs::File::create(&part).await.map_err(e)?;
-    let mut hasher = Sha1::new();
-    let mut written = 0u64;
-    while let Some(chunk) = resp.chunk().await.map_err(e)? {
-        written += chunk.len() as u64;
-        if written > most {
-            drop(file);
-            let _ = tokio::fs::remove_file(&part).await;
-            return Err("bigger than it should be".into());
+    let mut file = if goes_on { tokio::fs::OpenOptions::new().append(true).open(part).await } else { tokio::fs::File::create(part).await }.map_err(e)?;
+    let broke = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if got.1 + chunk.len() as u64 > most {
+                    *got = (Sha1::new(), 0);
+                    return Err("bigger than it should be".into());
+                }
+                if let Err(err) = file.write_all(&chunk).await {
+                    *got = (Sha1::new(), 0);
+                    return Err(e(err));
+                }
+                got.0.update(&chunk);
+                got.1 += chunk.len() as u64;
+            }
+            Ok(None) => break None,
+            Err(err) => break Some(e(err)),
         }
-        hasher.update(&chunk);
-        file.write_all(&chunk).await.map_err(e)?;
+    };
+    if let Err(err) = file.flush().await {
+        *got = (Sha1::new(), 0);
+        return Err(e(err));
     }
-    file.flush().await.map_err(e)?;
     drop(file);
+    if let Some(err) = broke {
+        return Err(err);
+    }
+    let (hasher, written) = std::mem::replace(got, (Sha1::new(), 0));
     let good = want.map_or(true, |want| hex(&hasher.finalize()).eq_ignore_ascii_case(&want)) && job.size.map_or(true, |size| size == written);
     if !good {
-        let _ = tokio::fs::remove_file(&part).await;
         return Err("checksum mismatch".into());
     }
-    tokio::fs::rename(&part, &job.path).await.map_err(e)?;
-    Ok(())
+    match tokio::fs::rename(part, &job.path).await {
+        // The other download of it was first, and something has it open already.
+        Err(_) if job.size.is_some() && present(job) => Ok(()),
+        done => done.map_err(e),
+    }
 }
 
 /// One file, up to three tries.
 pub async fn fetch(job: &Job) -> Result<(), String> {
+    // A name of its own: the same file can be wanted twice at once (two versions getting ready together).
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let part = PathBuf::from(format!("{}.{}.part", job.path.display(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _gone = Part(part.clone());
+    let mut got = (Sha1::new(), 0u64);
     let mut last = String::new();
     for attempt in 0..3u64 {
-        match fetch_once(job).await {
+        match fetch_once(job, &part, &mut got).await {
             Ok(()) => return Ok(()),
             // Nothing answers: trying this file again and again only keeps the player waiting.
             Err(err) if is_no_way(&err) && (away() || attempt > 0) => return Err(err),
@@ -230,7 +289,7 @@ where
         .map(|job| async move {
             let r = fetch(&job).await;
             let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if n == total || n % 16 == 0 {
+            if n == total || n % 16 == 0 || total < 64 {
                 progress(n, total);
             }
             r
@@ -252,6 +311,12 @@ where
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    async fn once(job: &Job) -> Result<(), String> {
+        let part = std::path::PathBuf::from(format!("{}.part", job.path.display()));
+        let _gone = Part(part.clone());
+        super::fetch_once(job, &part, &mut (sha1::Digest::new(), 0)).await
+    }
 
     #[test]
     fn plain_http_becomes_https() {
@@ -308,14 +373,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ah-net-test-{}", std::process::id()));
         let job = |name: &str, size| Job { url: format!("{base}/{name}"), path: dir.join(name), sha1: None, size };
         tauri::async_runtime::block_on(async {
-            fetch_once(&job("good.jar", None)).await.unwrap();
+            once(&job("good.jar", None)).await.unwrap();
             assert_eq!(std::fs::read(dir.join("good.jar")).unwrap(), good);
-            assert_eq!(fetch_once(&job("swapped.jar", None)).await.unwrap_err(), "checksum mismatch");
+            assert_eq!(once(&job("swapped.jar", None)).await.unwrap_err(), "checksum mismatch");
             assert!(!dir.join("swapped.jar").exists());
             // Nothing published for it: kept, as before.
-            fetch_once(&job("plain.jar", None)).await.unwrap();
+            once(&job("plain.jar", None)).await.unwrap();
             // Stops as soon as it's over the size its list gave.
-            assert_eq!(fetch_once(&job("big.bin", Some(1000))).await.unwrap_err(), "bigger than it should be");
+            assert_eq!(once(&job("big.bin", Some(1000))).await.unwrap_err(), "bigger than it should be");
             assert!(!dir.join("big.bin").exists() && !dir.join("big.bin.part").exists());
             let answer = client().get(format!("{base}/big.bin")).send().await.unwrap();
             assert!(bytes_of(answer, 1000).await.is_err());
